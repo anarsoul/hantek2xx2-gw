@@ -5,7 +5,8 @@
 
 Finds the paragraphs with cmark-gfm (`--sourcepos`), in list items and block
 quotes too, joins the lines of each and breaks them after '. ', '? ' or '! '
-outside code spans, when what follows starts a sentence. A sentence still
+outside code spans, also with a closing '**', '"' or ')' before the space,
+when what follows starts a sentence. A sentence still
 longer than N characters (160) is broken after '; ', then after ': ', both
 outside code spans and parentheses, and not at a colon within 60 characters
 of the last break. No line is made that would start another block.
@@ -18,7 +19,6 @@ what Markdown renders stays. Running it again changes nothing.
 import argparse
 import re
 import subprocess
-import sys
 import xml.etree.ElementTree as ET
 
 LONG = 160
@@ -48,11 +48,15 @@ def cuts(text, kind):
                 paren += 1
             elif c == ')':
                 paren = max(0, paren - 1)
+            if kind == '.' and c in '.?!' and not text[:i + 1].endswith(ABBREVIATIONS):
+                # Past what closes with the sentence: '**', '"', ')'.
+                j = i + 1
+                while text[j:j + 1] in ('*', '_', '"', ')') and text[j:j + 1]:
+                    j += 1
+                if text[j:j + 1] == ' ' and START.match(text[j + 1:j + 2]):
+                    out.append(j)
             following = text[i + 2:i + 3]
             if text[i + 1:i + 2] == ' ' and following:
-                if kind == '.' and c in '.?!' and START.match(following) \
-                        and not text[:i + 1].endswith(ABBREVIATIONS):
-                    out.append(i + 1)
                 if kind == ';' and c == ';' and paren == 0:
                     out.append(i + 1)
                 if kind == ':' and c == ':' and paren == 0 \
@@ -120,7 +124,7 @@ def reflow(path):
         open(path, 'wb').write(out)
 
 
-parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+parser = argparse.ArgumentParser(description=(__doc__ or '').split('\n')[0])
 parser.add_argument('files', nargs='+', metavar='FILE')
 parser.add_argument('--long', type=int, default=LONG,
                     help='break a sentence longer than this at ; and : (%(default)s)')
