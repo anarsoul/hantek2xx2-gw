@@ -3,28 +3,44 @@
 
     tools/semlines.py FILE... [--long N]
 
-Breaks a line after '. ', '? ' or '! ' outside code spans, when what follows
-starts a sentence. A sentence still longer than N characters (160) is broken
-after '; ', then after ': ', both outside code spans and parentheses, and not
-at a colon within 60 characters of the last break. Headings, tables, code
-blocks and HTML are left alone; a continuation line gets the indent of the
-text of its list item. Only whitespace changes: what Markdown renders stays.
+Finds the paragraphs with cmark-gfm (`--sourcepos`), in list items and block
+quotes too, joins the lines of each and breaks them after '. ', '? ' or '! '
+outside code spans, when what follows starts a sentence. A sentence still
+longer than N characters (160) is broken after '; ', then after ': ', both
+outside code spans and parentheses, and not at a colon within 60 characters
+of the last break. No line is made that would start another block.
+
+Headings, tables, code blocks, HTML and the mark of a GitHub alert
+('> [!NOTE]') are left alone. A continuation line is indented as the text of
+its paragraph, with the '>' of its block quotes. Only whitespace changes:
+what Markdown renders stays. Running it again changes nothing.
 """
-import re, sys
+import argparse
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
 
 LONG = 160
+# What may start a sentence.
 START = re.compile(r'[A-Z`"*\[(0-9]')
 # A line starting so would start another block.
 BLOCK = re.compile(r'([-+*>#]|\d+[.)])( |$)')
+ABBREVIATIONS = ('e.g.', 'i.e.', 'vs.', 'cf.', 'etc.')
 
-def cuts(text, semicolons):
-    out, code, paren, link = [], False, 0, False
+
+def cuts(text, kind):
+    """Where to break: the index of the space after each mark of `kind`."""
+    out, code, paren = [], 0, 0
     i = 0
     while i < len(text):
         c = text[i]
         if c == '`':
             n = len(text[i:]) - len(text[i:].lstrip('`'))
-            code = not code
+            if not code:
+                code = n
+            elif n == code:
+                code = 0
             i += n
             continue
         if not code:
@@ -32,21 +48,23 @@ def cuts(text, semicolons):
                 paren += 1
             elif c == ')':
                 paren = max(0, paren - 1)
-            nxt = text[i + 2:i + 3]
-            if text[i + 1:i + 2] == ' ' and nxt:
-                if not semicolons and c in '.?!' and START.match(nxt) \
-                        and not text[max(0, i - 4):i + 1].endswith(('e.g.', 'i.e.', 'vs.', 'cf.')):
+            following = text[i + 2:i + 3]
+            if text[i + 1:i + 2] == ' ' and following:
+                if kind == '.' and c in '.?!' and START.match(following) \
+                        and not text[:i + 1].endswith(ABBREVIATIONS):
                     out.append(i + 1)
-                if semicolons == ';' and c == ';' and paren == 0:
+                if kind == ';' and c == ';' and paren == 0:
                     out.append(i + 1)
-                if semicolons == ':' and c == ':' and paren == 0 and i - (out[-1] if out else 0) > 60:
+                if kind == ':' and c == ':' and paren == 0 \
+                        and i - (out[-1] if out else 0) > 60:
                     out.append(i + 1)
         i += 1
     return out
 
-def split(text, semicolons):
+
+def split(text, kind):
     parts, last = [], 0
-    for p in cuts(text, semicolons):
+    for p in cuts(text, kind):
         if BLOCK.match(text[p + 1:]):
             continue
         parts.append(text[last:p].rstrip())
@@ -54,33 +72,59 @@ def split(text, semicolons):
     parts.append(text[last:])
     return parts
 
-def lines(path):
-    fence = False
-    for line in open(path).read().split('\n'):
-        if line.lstrip().startswith('```'):
-            fence = not fence
-        if fence or line.lstrip().startswith(('```', '#', '|', '<')) or not line.strip():
-            yield line
-            continue
-        m = re.match(r'(\s*)((?:[-*+]|\d+\.) )?', line)
-        lead = m.group(0)
-        indent = ' ' * len(lead)
-        out = []
-        for s in split(line[len(lead):], False):
-            for t in (split(s, ';') if len(indent) + len(s) > LONG else [s]):
-                out += split(t, ':') if len(indent) + len(t) > LONG else [t]
-        yield lead + out[0]
-        for s in out[1:]:
-            yield indent + s
 
-args = sys.argv[1:]
-if '--long' in args:
-    i = args.index('--long')
-    LONG = int(args[i + 1])
-    del args[i:i + 2]
-if not args:
-    sys.exit(__doc__)
-for path in args:
-    text = '\n'.join(lines(path))
-    with open(path, 'w') as f:
-        f.write(text)
+def sentences(text, width):
+    out = []
+    for s in split(text, '.'):
+        for t in (split(s, ';') if width + len(s) > LONG else [s]):
+            out += split(t, ':') if width + len(t) > LONG else [t]
+    return out
+
+
+def paragraphs(path):
+    """(first line, last line, column of the text), counted from 0."""
+    xml = subprocess.run(['cmark-gfm', '--sourcepos', '-t', 'xml', '-e', 'table', path],
+                         check=True, capture_output=True).stdout
+    xml = re.sub(rb'<!DOCTYPE[^>]*>', b'', xml)
+    found = []
+    for node in ET.fromstring(xml).iter():
+        if node.tag.endswith('paragraph'):
+            start, end = node.attrib['sourcepos'].split('-')
+            line, column = start.split(':')
+            found.append((int(line) - 1, int(end.split(':')[0]) - 1, int(column) - 1))
+    return found
+
+
+def reflow(path):
+    raw = open(path, 'rb').read()
+    lines = raw.split(b'\n')
+    for first, last, column in sorted(paragraphs(path), reverse=True):
+        head = lines[first]
+        prefix = head[:column].decode()
+        indent = re.sub(r'[^>]', ' ', prefix)
+        quoted = '>' in prefix
+        text = [head[column:].decode().strip()]
+        for line in lines[first + 1:last + 1]:
+            line = line.decode()
+            line = re.sub(r'^[ \t]*(?:>[ \t]?)*', '', line) if quoted else line
+            text.append(line.strip())
+        # A GitHub alert, '> [!NOTE]', has its mark on a line of its own.
+        alert = re.match(r'\[!\w+\]$', text[0]) if quoted else None
+        parts = sentences(' '.join(text[1:] if alert else text), len(indent))
+        if alert:
+            parts = [text[0]] + parts
+        lines[first:last + 1] = [(prefix + parts[0]).encode()] + \
+            [(indent + p).rstrip().encode() for p in parts[1:]]
+    out = b'\n'.join(lines)
+    if out != raw:
+        open(path, 'wb').write(out)
+
+
+parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+parser.add_argument('files', nargs='+', metavar='FILE')
+parser.add_argument('--long', type=int, default=LONG,
+                    help='break a sentence longer than this at ; and : (%(default)s)')
+args = parser.parse_args()
+LONG = args.long
+for path in args.files:
+    reflow(path)
