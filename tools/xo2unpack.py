@@ -221,7 +221,7 @@ def bit_group(tokens):
 
 
 def load_bits(path):
-    """muxes {sink: [(source, group)]}, words {name: [group]}, enums {name: ([(value, group)], default)}."""
+    """muxes {sink: [(source, group)]}, words {name: ([group], default)}, enums {name: ([(value, group)], default)}."""
     muxes, words, enums = {}, {}, {}
     if not os.path.exists(path):
         return muxes, words, enums
@@ -235,7 +235,7 @@ def load_bits(path):
             muxes[name] = []
         elif t[0] == ".config":
             kind, name = "word", t[1]
-            words[name] = []
+            words[name] = ([], t[2] if len(t) > 2 else None)
         elif t[0] == ".config_enum":
             kind, name = "enum", t[1]
             enums[name] = ([], t[2] if len(t) > 2 else None)
@@ -244,7 +244,7 @@ def load_bits(path):
         elif kind == "mux":
             muxes[name].append((t[0], bit_group(t[1:])))
         elif kind == "word":
-            words[name].append(bit_group(t))
+            words[name][0].append(bit_group(t))
         elif kind == "enum":
             enums[name][0].append((t[0], bit_group(t[1:])))
     return muxes, words, enums
@@ -271,12 +271,14 @@ def decode_tile(cram, tile, bits):
         if found and found[1]:
             known.update((f0 + f, b0 + b) for f, b, inv in found[1] if not inv)
             lines.append(f"arc: {sink} {found[0]}")
-    for name, groups in words.items():
-        value = [match(g) for g in groups]
+    for name, (groups, default) in words.items():
+        value = "".join("1" if match(g) else "0" for g in reversed(groups))
         for g in groups:
             known.update((f0 + f, b0 + b) for f, b, _ in g)
-        if any(value):
-            lines.append(f"word: {name} " + "".join("1" if v else "0" for v in reversed(value)))
+        # As prjtrellis: a word is left out when it has its default, which for
+        # the contents of a LUT is all ones (its bits are stored inverted).
+        if value != (default or "0" * len(groups)):
+            lines.append(f"word: {name} {value}")
     for name, (options, default) in enums.items():
         found = best(options)
         if found:
