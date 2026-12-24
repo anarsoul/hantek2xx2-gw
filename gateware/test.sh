@@ -1,7 +1,8 @@
 #!/bin/sh
-# Builds gateware/trial.v, once for each seed of nextpnr, and checks it:
-# that every clock passes, and in xo2/ that it does what it should. Ends
-# with 1 if one of them is wrong. Everything is made in target/gateware.
+# Builds gateware/trial.v and gateware/first.v, once for each seed of
+# nextpnr, and checks each: that every clock passes, and in xo2/ that it
+# does what it should. Ends with 1 if one of them is wrong. Everything is
+# made in target/gateware.
 #
 # Usage: gateware/test.sh DB [SEED...]
 #
@@ -9,6 +10,8 @@
 # is given. The programs are yosys and ecppack, and nextpnr-himbaechel with
 # gateware/nextpnr-efb.patch: NEXTPNR names it if it is not in the PATH,
 # and CHIPDB its file chipdb-LCMXO2-1200.bin if it does not find that.
+# DESIGNS names the designs, "trial first" if it is not set, and JOBS how
+# many builds run at a time, 4 if it is not set.
 set -eu
 
 [ $# -ge 1 ] || { echo "Usage: gateware/test.sh DB [SEED...]" >&2; exit 2; }
@@ -17,34 +20,63 @@ shift
 [ $# -ge 1 ] || set -- 1
 here=$(cd "$(dirname "$0")" && pwd)
 out=$here/../target/gateware
+designs=${DESIGNS:-trial first}
 mkdir -p "$out"
 
 (cd "$here/../xo2" && cargo build --release --locked --quiet --target-dir "$out/xo2")
 xo2=$(find "$out/xo2" -path '*release/xo2' -type f | head -n 1)
-yosys -q -p "synth_lattice -family xo2 -top top -json $out/trial.json" "$here/trial.v"
 
-failed=0
-for seed in "$@"; do
-    echo "== seed $seed"
-    name=$out/trial-$seed
+# One design with one seed; what it prints goes to a file of its own.
+build() {
+    design=$1 seed=$2 name=$out/$1-$2
     # The speed grade of the FPGA, and no --timing-allow-fail: see AGENTS.md.
     if ! "${NEXTPNR:-nextpnr-himbaechel}" --device LCMXO2-1200HC-4TG100C \
-        ${CHIPDB:+--chipdb "$CHIPDB"} --seed "$seed" --json "$out/trial.json" \
-        -o lpf="$here/trial.lpf" -o textcfg="$name.routed" > "$name.log" 2>&1; then
+        ${CHIPDB:+--chipdb "$CHIPDB"} --seed "$seed" --json "$out/$design.json" \
+        -o lpf="$here/$design.lpf" -o textcfg="$name.routed" > "$name.log" 2>&1; then
         grep -E 'ERROR' "$name.log" || tail -n 5 "$name.log"
-        failed=1
-        continue
+        return 1
     fi
-    # The last three are after the routing, the ones before them an estimate.
-    grep 'Max frequency for clock' "$name.log" | tail -n 3
+    # The lines after the last critical path are those after the routing.
+    awk '/Critical path report/ { clocks = "" }
+        /Max frequency for clock/ { clocks = clocks $0 "\n" }
+        END { printf "%s", clocks }' "$name.log"
     grep 'Max delay posedge.*-> posedge' "$name.log" || true
-    ecppack --db "$db" --compress "$name.routed" "$name.bit"
+    ecppack --db "$db" --compress "$name.routed" "$name.bit" || return 1
     if ! python3 "$here/../tools/xo2unpack.py" "$name.bit" --db "$db" \
         > "$name.config" 2> "$name.unpack"; then
         tail -n 5 "$name.unpack"
-        failed=1
-        continue
+        return 1
     fi
-    "$xo2" trial "$name.config" --db "$db" || failed=1
+    "$xo2" "$design" "$name.config" --db "$db"
+}
+
+for design in $designs; do
+    yosys -q -p "synth_lattice -family xo2 -top top -json $out/$design.json" \
+        "$here/spi.v" "$here/$design.v"
+done
+
+failed=0
+running=0
+for design in $designs; do
+    for seed in "$@"; do
+        rm -f "$out/$design-$seed.right" "$out/$design-$seed.bit"
+        (
+            build "$design" "$seed" > "$out/$design-$seed.out" 2>&1 \
+                && touch "$out/$design-$seed.right"
+        ) &
+        running=$((running + 1))
+        if [ $running -ge "${JOBS:-4}" ]; then
+            wait
+            running=0
+        fi
+    done
+done
+wait
+for design in $designs; do
+    for seed in "$@"; do
+        echo "== $design, seed $seed"
+        cat "$out/$design-$seed.out"
+        [ -e "$out/$design-$seed.right" ] || { echo "WRONG"; failed=1; }
+    done
 done
 exit $failed

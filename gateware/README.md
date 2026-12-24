@@ -1,25 +1,30 @@
-# A gateware of our own: a trial of the tools
+# A gateware of our own: a trial of the tools and a first design
 
 What it takes to write a configuration for the FPGA of the scope in place of Hantek's.
 Started on 2026-12-23.
-Nothing here was loaded into a device, and nothing here can be yet: no program in this repository writes the FPGA.
+Nothing here was loaded into a device yet, and no program in this repository writes the FPGA.
 
 ## What is here
 
 - `trial.v`, `trial.lpf`: a design that uses what a gateware for the scope needs.
   The PLL with its four outputs (250, 125, 62.5 and 250 MHz from 25 MHz), the EFB with its SPI slave and a Wishbone master for it, a block RAM written on one clock and read on another, registers with the framing of Hantek's (`a8`, `a0`), and a phase accumulator and a pulse train at 250 MHz.
-  It is not a gateware for the scope.
+  It is not a gateware for the scope: do not load it into one.
+  It does not drive the input stages, see "The first design".
+- `first.v`, `first.lpf`: the first design to load into a scope, see "The first design".
+- `spi.v`: the EFB with its SPI slave and the framing of the registers, used by both.
 - `nextpnr-efb.patch`: what nextpnr lacks for the EFB, see below.
-- `test.sh`: builds the trial with the seeds that it is given and checks each result, see "Checking it".
+- `test.sh`: builds both designs with the seeds that it is given and checks each result, see "Checking it".
 
 ## Building it
 
 With yosys, nextpnr-himbaechel with the patch, and `ecppack` of prjtrellis with a database that has the MachXO2 (`--db`):
 
-    yosys -q -p "synth_lattice -family xo2 -top top -json trial.json" trial.v
+    yosys -q -p "synth_lattice -family xo2 -top top -json trial.json" spi.v trial.v
     nextpnr-himbaechel --device LCMXO2-1200HC-4TG100C --json trial.json \
         -o lpf=trial.lpf -o textcfg=trial.config
     ecppack --db prjtrellis-db --compress trial.config trial.bit
+
+The same with `first` in place of `trial` for the other design.
 
 Then, to run it on the computer as Hantek's configuration is run:
 
@@ -32,11 +37,14 @@ and `xo2 run` or `xo2 trial` on `trial2.config`.
 
     gateware/test.sh prjtrellis-db 1 2 3 4 5 6
 
-builds the trial with each of these values of `--seed`, about 12 s for one, and ends with 1 if a clock does not pass or `xo2 trial` finds a fault.
+builds both designs with each of these values of `--seed`, four at a time, 50 s for these six, and ends with 1 if a clock does not pass or `xo2 trial` or `xo2 first` finds a fault.
+`DESIGNS=first` builds only that one, and `JOBS` sets how many are built at a time.
+The bitstream of `first` with the seed 1 is `target/gateware/first-1.bit`.
 `NEXTPNR` names nextpnr if it is not in the `PATH`, and `CHIPDB` its file `chipdb-LCMXO2-1200.bin` if it does not find that.
 CI does not run it: it has neither the patched nextpnr nor the database.
 
 `xo2 trial` checks what is under "What was found" of the registers, the block RAM, the generator and the pulse train; the simulation knows no delays.
+`xo2 first` checks what is under "The first design".
 
 `xo2 run` does the steps of its command line with any configuration that has the chip select on `PB4C`, Hantek's too:
 
@@ -74,8 +82,10 @@ The bytes before the `|` came back with those that were sent, the ones after it 
   The trial names the pins of the TQFP100; the configuration is the same for the three, as it has pads and not pins.
   The chip of a 2C72 is marked `LCMXO2-1200HC-4TG100C`, the TQFP100 (`docs/jtag.md`).
 - **250 MHz takes one LUT between two flip-flops.**
-  At the speed grade `-4`, which the chip of a 2C72 has by its marking, the generator of the trial reaches 263 to 289 MHz with six values of `--seed`.
-  What was tried before it:
+  At the speed grade `-4`, which the chip of a 2C72 has by its marking, the generator of the trial reaches 299 to 322 MHz with six values of `--seed`.
+  It was 263 to 289 MHz until the carry of the pulse train was made a LUT of its own:
+  yosys had made it of two LUTs in a row, to share one, and with another placement that gave 230 MHz.
+  What was tried for the phase, before that:
 
   | The phase, 32 bits | MHz |
   |---|---|
@@ -104,11 +114,62 @@ The bytes before the `|` came back with those that were sent, the ones after it 
   - `xo2/` wrote the RAM of a tile on every clock, as Hantek's design does, and did not look at the write enable.
   - `trial.v` answered a byte late.
 - **The clock of the registers has a margin.**
-  With a step of the frame on each clock it reaches 91 to 92 MHz at the grade `-4`, for 62.5 MHz. yosys makes a shifter of a byte written into a number by an index, `step[8 * at +: 8]`, and that alone took it down to 50 MHz.
+  With a step of the frame on each clock it reaches 88 to 99 MHz at the grade `-4`, for 62.5 MHz. yosys makes a shifter of a byte written into a number by an index, `step[8 * at +: 8]`, and that alone took it down to 50 MHz.
 - **The chip select goes through a synchronizer**, which Hantek's design leaves out ("The clocks of the FPGA" in `docs/fpga.md`).
   A frame begins at its falling edge, and its rising edge resets nothing: the last byte of a write is still in the EFB then.
 
-## Loading it without writing the flash
+- **yosys takes the EFB out of a design whose registers reach no pad.**
+  It does not know that the EFB drives MISO by itself.
+  `spi.v` has `keep` on it.
+
+## The first design
+
+`first.v` keeps the board quiet and shows that it runs, nothing else: no capture, no trigger, no generator, and a write of any register changes nothing.
+In `xo2/` it does all that is below, with six values of `--seed`; its clock of 62.5 MHz reaches 142 to 166 MHz.
+
+- **The input stages** get the byte `f0`, DC and GND, every 131 us, the first time some 3 us after the start.
+  The bits 0 and 3, the coils of the relay, are never set.
+  The frame is as Hantek's: bit 7 first, 128 ns a bit, the clock low for 64 ns before the select goes up.
+  **[G]** While the FPGA has no design the select is not driven, and where the design starts its edge can take what is in the shift registers, a coil too:
+  the first frame ends that after 3 us.
+  A load that is cut short leaves the pads undriven; turn the scope off then.
+- **The offsets** of both channels, pins 3 and 2, are high for half of the time, near the middle, at 7629 Hz.
+  Hantek's design has 3815 Hz there: this tells from outside which of the two runs.
+- **Low all the time**: the two clocks of the ADC, the two switches of a channel on both halves, and `PR8C`, as Hantek's design has them with the channels and the generator off.
+- **Not driven**: `PR8A` and `PB9B`, as there, and the DAC of the generator with its clock, which a 2C does not have.
+  The design is for a 2C; on a 2D it was not thought through.
+- **Register 05** reads `47 57 01 00 00 00 f1 00`, "GW" and the number of the design; Hantek's begins with `02 00`.
+  Every other register reads 0.
+
+## Loading the first design over JTAG
+
+Not tried.
+The pads and the adapter are in `docs/jtag.md`.
+This needs no change of the firmware, and it is a way that openFPGALoader has for the whole family.
+By its source, `Lattice::program_mem`, it sends:
+
+`e0` (it compares the IDCODE with that of the file and stops if they differ), `1c`, `c6 00`, `0e 01`, `46`, `7a` with the file, `3c` and `26`.
+
+None of them erases or writes the flash, the UFM or the feature row.
+
+1. Have the copies of the UFM and of the configuration of this scope at hand ("Reading the configuration back" in `docs/fpga.md`).
+2. Take the probes off, turn the scope on, and do the first steps of `docs/jtag.md` up to the IDCODE, `012ba043`.
+3. Build and check: `DESIGNS=first gateware/test.sh prjtrellis-db 1`.
+4. Load it: `openFPGALoader -c ft2232 -m target/gateware/first-1.bit`.
+   **Never `-f`, and never a `.jed` file**: these erase and write the flash.
+   Not `--dump-flash` either: it is made for a flash outside the FPGA.
+5. Look at pin 2 or 3 of the FPGA: 7629 Hz.
+6. The firmware reads register 05 at its start only.
+   To see the version, start the processor again without turning the power off: the open firmware shows `FPGA` as `Vf1` and prints the 8 bytes on its console.
+7. Turn the scope off and on: Hantek's design is back, with 3815 Hz on these pins and `V07`.
+
+While the first design runs, start no calibration.
+The stock firmware writes the result into the UFM, with an erase before it, and the open one keeps it in the flash of the processor.
+What either firmware does with an FPGA that never finishes a capture was not tried.
+
+If the load fails, turn the scope off and on before anything else is tried.
+
+## Loading it over the SPI port
 
 Not tried.
 From FPGA-TN-02155-5.1, section 9.4 and figure 9.3, "MachXO2 Slave SPI/I2C SRAM Configuration Flow", for the port of PB4:
@@ -149,6 +210,7 @@ What speaks against relying on it:
   The same command with `04` erases the configuration flash, with `08` the UFM, where the calibration is, and with `02` the feature row.
   `c6 08` in place of `c6 00` opens the flash for what follows.
   See "Not erasing the FPGA" in `docs/fpga.md`: no program in this repository has an erase, and this would be the first.
+  `0e 01` is allowed for this, the others are not: "Things that can brick a scope" in [AGENTS.md](../AGENTS.md).
 - The guide contradicts itself on the length of `c6`: note 1 of table 9.3 says not to send the last operand byte over SPI, `c6 00 00`, and note 2 of figure 9.3 says four bytes for SPI, `c6 00 00 00`.
   The driver of Linux sends four, as the stock firmware does with `74 08 00 00`.
 - What a load that is cut short does is not written anywhere.
@@ -157,7 +219,7 @@ What speaks against relying on it:
 ## Trying it on another board
 
 Not done.
-To be done before anything of this is sent to a scope, on a board with nothing on it to lose.
+To be done before a scope is loaded over the SPI port, on a board with nothing on it to lose.
 
 The TinyFPGA AX2 has the same LCMXO2-1200HC (in the QFN32) with the port on its pins, by its schematic (<https://github.com/tinyfpga/TinyFPGA-A-Series>).
 Whether it is still sold was not looked at.
@@ -177,7 +239,7 @@ Two designs that can be told apart from outside, A and B, both with `SLAVE_SPI_P
 1. Over JTAG: write A to the flash, as Hantek's design is in the scope, and a pattern to the UFM.
    Read both back and keep the copies.
 2. Over SPI: read the IDCODE with `e0 00 00 00`; the 2C72 gave `012ba043`.
-3. Load B with the steps of "Loading it without writing the flash".
+3. Load B with the steps of "Loading it over the SPI port".
    Try `c6` with three bytes and with four.
    If DONE stays 0, try again with `46 00 00 00` before `7a`, and write down which of the two works.
 4. Check that B runs, that the port still answers, and that the flash and the UFM are as in the copies.

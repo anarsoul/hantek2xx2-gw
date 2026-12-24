@@ -5,6 +5,8 @@
 /// MachXO2 Devices"). Nothing else of the EFB.
 pub struct Efb {
     reg: [u8; 256],
+    /// The registers that were read or written over the Wishbone port.
+    used: [bool; 256],
     txdr: u8,
     tx_full: bool,
     rxdr: u8,
@@ -26,6 +28,7 @@ impl Default for Efb {
     fn default() -> Self {
         Efb {
             reg: [0; 256],
+            used: [false; 256],
             txdr: 0xff,
             tx_full: false,
             rxdr: 0,
@@ -47,6 +50,7 @@ impl Efb {
             return;
         }
         self.ack = true;
+        self.used[usize::from(adr)] = true;
         if we {
             self.reg[usize::from(adr)] = dat;
             if adr == SPITXDR {
@@ -67,6 +71,11 @@ impl Efb {
     /// What was last written to a register over the Wishbone port.
     pub fn register(&self, adr: u8) -> u8 {
         self.reg[usize::from(adr)]
+    }
+
+    /// Whether a register was read or written over the Wishbone port.
+    pub fn used(&self, adr: u8) -> bool {
+        self.used[usize::from(adr)]
     }
 
     /// The byte the slave sends next: the one written to SPITXDR, taken as the byte starts.

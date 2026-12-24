@@ -1,12 +1,13 @@
 //! `xo2 trace`, `xo2 sim`, `xo2 cdc` and `xo2 select`: what the pads of a decoded configuration are routed
 //! to and what they do, and what crosses between its clocks. `xo2 run` runs any configuration and
-//! `xo2 trial` checks that of `gateware/trial.v`.
+//! `xo2 trial` and `xo2 first` check those of `gateware/trial.v` and `gateware/first.v`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use xo2::cdc::{self, Cdc};
 use xo2::design::Design;
+use xo2::first;
 use xo2::pins;
 use xo2::run;
 use xo2::sim::Sim;
@@ -19,6 +20,7 @@ Usage: xo2 trace CONFIG --db DB
        xo2 select CONFIG --db DB
        xo2 run CONFIG --db DB STEP...
        xo2 trial CONFIG --db DB
+       xo2 first CONFIG --db DB
 
 Follows and runs a decoded configuration of the MachXO2-1200 of the scope.
 
@@ -37,6 +39,8 @@ Follows and runs a decoded configuration of the MachXO2-1200 of the scope.
                 the steps given, and print what comes back.
   trial         Check the configuration made of gateware/trial.v: its
                 registers, its generator, its pulse train and its block RAM.
+  first         Check the configuration made of gateware/first.v: what it sends
+                to the input stages, the pads it holds, and its version.
 
   STEP          a003a0+4   Send these bytes, then read 4 more. Prints what came
                            back with the bytes sent, then the bytes read.
@@ -99,6 +103,7 @@ fn run() -> Result<(), String> {
         "select" => cdc::select(&design)?,
         "run" => run::run(&design, &steps)?,
         "trial" => trial::check(&design)?,
+        "first" => first::check(&design)?,
         _ => return Err(format!("{command} is not a command of xo2\n\n{USAGE}")),
     }
     Ok(())

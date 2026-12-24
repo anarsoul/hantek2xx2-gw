@@ -44,12 +44,24 @@ const VALUES: [u32; 18] = [
 /// The faults of a part that are printed.
 const SHOWN: usize = 6;
 
-type Faults = Vec<String>;
+pub(crate) type Faults = Vec<String>;
 
-fn same(faults: &mut Faults, what: &str, got: &[u8], want: &[u8]) {
+pub(crate) fn same(faults: &mut Faults, what: &str, got: &[u8], want: &[u8]) {
     if got != want {
         faults.push(format!("{what}: {got:02x?} and not {want:02x?}"));
     }
+}
+
+/// The registers of the EFB that a gateware may use: those of its SPI slave. `70` to `75` are its
+/// port to the flash.
+const SPI_SLAVE: std::ops::RangeInclusive<u8> = 0x54..=0x5d;
+
+/// The registers of the EFB that the design used so far and should not have.
+pub(crate) fn addresses(sim: &Sim) -> Faults {
+    (0..=255)
+        .filter(|adr| sim.efb.used(*adr) && !SPI_SLAVE.contains(adr))
+        .map(|adr| format!("the design uses the register {adr:02x} of the EFB"))
+        .collect()
 }
 
 /// The registers: written and read, short and long writes, frames that are not for them.
@@ -99,6 +111,9 @@ fn registers(sim: &mut Sim) -> Faults {
     sim.spi(&long, 0);
     let what = "register 03 after frames that are not for it";
     same(&mut faults, what, &sim.read(3, 4), &[4, 3, 2, 1]);
+    // What writes another register of the EFB in Hantek's design.
+    sim.spi(&[0xc8, 0x71, 0xa5], 0);
+    faults.extend(addresses(sim));
     faults
 }
 
@@ -242,15 +257,27 @@ fn pulses(sim: &mut Sim, last: u32, value: u32) -> Faults {
 }
 
 /// A part of the check, on a device of its own.
-type Part = Box<dyn Fn(&mut Sim) -> Faults + Sync>;
+pub(crate) type Part = Box<dyn Fn(&Design) -> Result<Faults, String> + Sync>;
 
 fn parts() -> Vec<(String, Part)> {
     let mut out: Vec<(String, Part)> = vec![
-        ("registers".to_string(), Box::new(registers)),
-        ("block RAM".to_string(), Box::new(memory)),
+        (
+            "registers".to_string(),
+            Box::new(|d| Ok(registers(&mut start(d)?))),
+        ),
+        (
+            "block RAM".to_string(),
+            Box::new(|d| Ok(memory(&mut start(d)?))),
+        ),
         (
             "generator".to_string(),
-            Box::new(|sim| STEPS.iter().flat_map(|&step| ramp(sim, step)).collect()),
+            Box::new(|d| {
+                let mut sim = start(d)?;
+                Ok(STEPS
+                    .iter()
+                    .flat_map(|&step| ramp(&mut sim, step))
+                    .collect())
+            }),
         ),
     ];
     // Three changes of the value each, from the last value of the part before.
@@ -261,20 +288,21 @@ fn parts() -> Vec<(String, Part)> {
             values[0],
             values[values.len() - 1]
         );
-        let check = move |sim: &mut Sim| {
+        let check = move |d: &Design| {
+            let mut sim = start(d)?;
             // From the value 0 of the start to the first.
-            let mut faults = pulses(sim, 0, values[0]);
+            let mut faults = pulses(&mut sim, 0, values[0]);
             for pair in values.windows(2) {
-                faults.extend(pulses(sim, pair[0], pair[1]));
+                faults.extend(pulses(&mut sim, pair[0], pair[1]));
             }
-            faults
+            Ok(faults)
         };
         out.push((name, Box::new(check)));
     }
     out
 }
 
-/// Runs all parts, as many at a time as the computer has processors, and prints what is wrong.
+/// Runs all parts and prints what is wrong.
 pub fn check(d: &Design) -> Result<(), String> {
     // What the parts ask for, so that another configuration gives a message.
     let sim = start(d)?;
@@ -288,7 +316,11 @@ pub fn check(d: &Design) -> Result<(), String> {
             "{pad} is not used as in gateware/trial.v: not the trial"
         ));
     }
-    let parts = parts();
+    run_parts(d, &parts())
+}
+
+/// Runs `parts`, as many at a time as the computer has processors, and prints what is wrong.
+pub(crate) fn run_parts(d: &Design, parts: &[(String, Part)]) -> Result<(), String> {
     let next = AtomicUsize::new(0);
     let results = Mutex::new(vec![Err("not run".to_string()); parts.len()]);
     let work = || {
@@ -296,7 +328,7 @@ pub fn check(d: &Design) -> Result<(), String> {
             let n = next.fetch_add(1, Ordering::Relaxed);
             parts.get(n).map(|part| (n, part))
         } {
-            let result = start(d).map(|mut sim| part(&mut sim));
+            let result = part(d);
             results.lock().expect("no thread stops with the lock")[n] = result;
         }
     };

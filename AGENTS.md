@@ -15,7 +15,7 @@ The firmware and the description of the hardware are in hantek2xx2-fw, <https://
 - `cd xo2 && cargo test && cargo clippy --all-targets && cargo fmt --check`.
 - `cd xo2 && cargo run --release -- --help`: the commands of `xo2`, see [xo2/README.md](xo2/README.md).
 - `tools/xo2unpack.py`: decodes a bitstream into the `.config` text that `xo2` reads.
-- `gateware/test.sh DB SEED...`: builds the trial gateware with these seeds of nextpnr and checks the clocks and, with `xo2 trial`, what it does.
+- `gateware/test.sh DB SEED...`: builds the designs of `gateware/` with these seeds of nextpnr and checks the clocks and, with `xo2 trial` and `xo2 first`, what they do.
   See "Checking it" in `gateware/README.md`.
 - `tools/semlines.py`: the line breaks of Markdown, see below.
 
@@ -29,12 +29,18 @@ Putting one back on an erased FPGA was never tried: treat an erase as the end of
 
 - No program here writes to a device or erases anything.
   Ask the user before adding one that does.
+- **One exception, allowed on 2026-12-24: the erase of the SRAM alone, `0e 01`, to load a gateware into the SRAM**, over JTAG or over the SPI port.
+  - Only after `c6 00`, never after `c6 08` or `74 08`, and with the bytes as constants.
+  - No other bit in the operand of `0e`, and none of `70`, `c9`, `e4`, `f8` and `ce` as a command.
+  - With `openFPGALoader` only `-m` and a `.bit` file: `-f` erases and writes the flash, and a `.jed` file goes there even with `-m`.
+  - Only the user loads a scope, or says so for that one load.
 - `0e 01` erases the SRAM, `0e 04` the configuration flash, `0e 08` the UFM with the calibration of the factory, and `0e 02` the feature row:
   they differ in a bit.
-  What was found about loading the SRAM is in `gateware/README.md`; it is to be tried on another board first.
+  What was found about loading the SRAM is in `gateware/README.md`; over SPI it is to be tried on another board first.
 - Keep `SLAVE_SPI_PORT` `ENABLE` in every design: without it the port does not answer after the design is loaded.
 - **The registers `70` to `75` of the EFB are its port to the same flash [G]**, by Lattice's map, and a design reaches them over Wishbone, without PB4.
   Give the Wishbone master of a gateware its addresses as constants, those of the SPI slave (`54` to `5d`) and of what else it needs, and never an address that comes over the SPI.
+  `gateware/spi.v` does so, and `xo2 trial` and `xo2 first` check it.
   Hantek's design takes one from the command `c8`, which the firmware sends for the divider of the clock only:
   a gateware takes `c8 07` as that divider and nothing else after `c8`.
 - The calibration of the factory and the serial number are in the UFM of each device and nowhere else for certain:
@@ -53,12 +59,16 @@ Putting one back on an erased FPGA was never tried: treat an erase as the end of
   - nextpnr gives a path from one clock to another as "Max delay" and does not say whether it passes:
     take such a signal through a synchronizer, and a number of more than one bit as one that stands still while a synchronized bit tells of it.
     The clocks of the PLL are not in step with each other on the chip: nextpnr takes them to the global nets over ordinary routing.
-  - Run `gateware/test.sh` with several seeds after a change, and extend `xo2/src/trial.rs` with what the gateware is to do.
+  - Run `gateware/test.sh` with several seeds after a change, and extend `xo2/src/trial.rs` or `xo2/src/first.rs` with what the gateware is to do.
     The simulation knows no delays, so it says nothing about the timing.
 - The firmware of hantek2xx2-fw is the other side of the registers:
   keep their numbers, their bytes and the framing (`a8`, `a0`, `a4`, `c8`, `50`) as `docs/fpga.md` has them.
   It sends every write twice, except the start, register `17`: a second write of the same value has to change nothing.
   A register that Hantek's design does not have needs a way for the firmware to tell the two designs apart, as the version in register `05`.
+- A design for a scope never leaves the select of an input stage undriven, and never holds bit 0 or 3 of what it sends there:
+  they are the coils of a relay, made for pulses of 50 ms (registers 00 and 01 in `docs/fpga.md`).
+- Take the pin of a pad on the top or the bottom edge from `docs/jtag.md` or from what `xo2 trace` prints of the result:
+  `iodb.json` of prjtrellis counts the columns from 0, so its column 9 is `PT10`.
 - Hantek's configuration and what is decoded from it are not committed, they are Hantek's.
 - What `xo2` prints of Hantek's configuration stays as it is after a change of the simulation, unless the change is about that:
   compare `trace`, `sim`, `cdc --all` and `select` before and after.

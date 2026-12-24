@@ -1,0 +1,92 @@
+// The processor's side of a gateware: the EFB with its SPI slave and the framing of Hantek's
+// registers. Used by trial.v and first.v.
+//
+// The Wishbone addresses are constants, those of the SPI slave, 54 to 5d: the registers 70 to 75 of
+// the EFB are its port to the flash, and nothing that comes over the SPI may choose an address.
+// `xo2 trial` and `xo2 first` check which ones the design uses.
+(* blackbox *)
+module EFB(input WBCLKI, WBRSTI, WBCYCI, WBSTBI, WBWEI,
+  input WBADRI0, WBADRI1, WBADRI2, WBADRI3, WBADRI4, WBADRI5, WBADRI6, WBADRI7,
+  input WBDATI0, WBDATI1, WBDATI2, WBDATI3, WBDATI4, WBDATI5, WBDATI6, WBDATI7,
+  output WBDATO0, WBDATO1, WBDATO2, WBDATO3, WBDATO4, WBDATO5, WBDATO6, WBDATO7,
+  output WBACKO, input SPISCKI, SPIMOSII, SPISCSN, output SPIMISOO, SPIMISOEN);
+endmodule
+
+// The framing:
+//   write: a8, register, 1 to 4 bytes; read: a0, register, a byte that is ignored, then the bytes.
+// The EFB sends what is written to SPITXDR after byte k with byte k + 2, so the first byte of the
+// answer is written after the register, byte 1, and byte k is followed by byte k - 1 of the answer.
+// Each step below is a clock, with little logic between two flip-flops: the speed grade is -4.
+module spi_registers(input clk, input cs,
+  output reg [3:0] n,              // the bytes of the frame so far, 15 for more
+  output reg [7:0] rx,             // the last byte
+  output reg [7:0] register,
+  output reg known,                // a register below 20
+  output reg [6:0] at,             // the register and the place of the byte in it
+  output reg put,                  // rx is a byte written to `at`
+  input [7:0] answer);             // the byte to send, two clocks after n and register changed
+  initial begin n = 0; rx = 0; register = 0; known = 0; at = 0; put = 0; end
+
+  // The Wishbone master of the EFB.
+  reg cyc = 0, we = 0; reg [7:0] adr = 0, dout = 0; wire [7:0] din; wire ack;
+  // Without `keep` yosys takes all of this out of a design whose registers reach no pad: it does not
+  // know that the EFB drives MISO itself.
+  (* keep *) EFB efb(.WBCLKI(clk), .WBRSTI(1'b0), .WBCYCI(cyc), .WBSTBI(cyc), .WBWEI(we),
+    .WBADRI0(adr[0]), .WBADRI1(adr[1]), .WBADRI2(adr[2]), .WBADRI3(adr[3]), .WBADRI4(adr[4]), .WBADRI5(adr[5]), .WBADRI6(adr[6]), .WBADRI7(adr[7]),
+    .WBDATI0(dout[0]), .WBDATI1(dout[1]), .WBDATI2(dout[2]), .WBDATI3(dout[3]), .WBDATI4(dout[4]), .WBDATI5(dout[5]), .WBDATI6(dout[6]), .WBDATI7(dout[7]),
+    .WBDATO0(din[0]), .WBDATO1(din[1]), .WBDATO2(din[2]), .WBDATO3(din[3]), .WBDATO4(din[4]), .WBDATO5(din[5]), .WBDATO6(din[6]), .WBDATO7(din[7]),
+    .WBACKO(ack), .SPISCSN(cs));
+
+  // The chip select through a synchronizer: what Hantek's design leaves out.
+  // A frame begins where it goes low. The end of a frame resets nothing: the last byte of a write
+  // is still on its way through the EFB then.
+  reg [2:0] css = 3'b111; always @(posedge clk) css <= {css[1:0], cs};
+  wire begins = css[2] && !css[1];
+
+  localparam INIT = 0, POLL = 1, RX = 2, TAKE = 3, ADDRESS = 4, LOOK = 5, TX = 6;
+  reg [2:0] state = INIT; reg gap = 0;
+  reg writes = 0, reads = 0;       // the command of the frame
+  reg [7:0] reply = 0;
+  wire [1:0] place = n[1:0] - 2'd2;
+  always @(posedge clk) begin
+    gap <= 0; put <= 0;
+    case (state)
+      TAKE: begin                  // n: the number of this byte
+        if (n == 0) begin writes <= rx == 8'ha8; reads <= rx == 8'ha0; end
+        if (n == 1) begin register <= rx; known <= rx[7:5] == 0; end
+        at <= {register[4:0], place};
+        put <= writes && known && n >= 2 && n < 6;
+        if (n != 15) n <= n + 1;
+        state <= ADDRESS;
+      end
+      ADDRESS: begin               // n: one more
+        if (!put) at <= {register[4:0], place};
+        state <= LOOK;
+      end
+      LOOK: begin
+        reply <= answer;
+        state <= TX;
+      end
+      default: if (!cyc) begin
+        if (!gap) begin
+          cyc <= 1;
+          we <= state == INIT || state == TX;
+          case (state)
+            INIT: begin adr <= 8'h55; dout <= 8'h80; end
+            POLL: adr <= 8'h5a;
+            RX:   adr <= 8'h5b;
+            default: begin adr <= 8'h59; dout <= reads && n >= 2 ? reply : 8'hff; end
+          endcase
+        end
+      end else if (ack) begin
+        cyc <= 0; gap <= 1;
+        case (state)
+          POLL: if (din[3]) state <= RX;
+          RX:   begin rx <= din; state <= TAKE; end
+          default: state <= POLL;
+        endcase
+      end
+    endcase
+    if (begins) begin n <= 0; writes <= 0; reads <= 0; end
+  end
+endmodule

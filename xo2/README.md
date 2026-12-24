@@ -34,8 +34,12 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
   It knows no delays.
 - `run.rs`: `run`, the steps of the command line (transfers, levels of pads, waits) with any configuration that has the chip select on `PB4C`.
 - `trial.rs`: `check`, whether the configuration made of `gateware/trial.v` does what it should.
-  Its parts run on threads, each with a `Sim` of its own; `gateware/test.sh` builds the trial and calls it.
-- `main.rs`: the command line, `xo2 trace`, `xo2 sim`, `xo2 cdc`, `xo2 select`, `xo2 run` and `xo2 trial`.
+  Its parts run on threads, each with a `Sim` of its own; `gateware/test.sh` builds the designs and calls both checks.
+- `first.rs`: `check`, whether the configuration made of `gateware/first.v` does what it should:
+  the frames to the input stages from the first clock on, the offsets, the pads that stay low, the version, and that it drives no other pad.
+  Its parts run as those of `trial.rs`, by `trial::run_parts`.
+  Both check with `trial::addresses` that the design uses no register of the EFB but those of the SPI slave.
+- `main.rs`: the command line, `xo2 trace`, `xo2 sim`, `xo2 cdc`, `xo2 select`, `xo2 run`, `xo2 trial` and `xo2 first`.
 
 The first version was in Python (`tools/xo2trace.py`, `tools/xo2sim.py`).
 For the configuration of the 2C72 this one prints the same as those, in 1.8 s where they took 299 s.
