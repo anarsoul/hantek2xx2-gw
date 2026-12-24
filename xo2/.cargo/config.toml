@@ -1,0 +1,4 @@
+# The .cargo/config.toml at the top of the repository builds for the
+# scope: this program is for the computer that builds it.
+[build]
+target = "host-tuple"

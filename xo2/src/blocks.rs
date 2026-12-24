@@ -1,0 +1,174 @@
+//! The hard blocks of the MachXO2 that the configuration uses: the EFB and the block RAM.
+
+/// The Wishbone slave of the EFB and its SPI slave, a byte at a time
+/// (FPGA-TN-02163, "Using User Flash Memory and Hardened Control Functions in
+/// MachXO2 Devices"). Nothing else of the EFB.
+pub struct Efb {
+    reg: [u8; 256],
+    txdr: u8,
+    tx_full: bool,
+    rxdr: u8,
+    rrdy: bool,
+    trdy: bool,
+    roe: bool,
+    /// The chip select of the SPI slave is low.
+    pub selected: bool,
+    /// The acknowledge and the data of the Wishbone port.
+    pub ack: bool,
+    pub dat: u8,
+}
+
+const SPITXDR: u8 = 0x59;
+const SPISR: u8 = 0x5a;
+const SPIRXDR: u8 = 0x5b;
+
+impl Default for Efb {
+    fn default() -> Self {
+        Efb {
+            reg: [0; 256],
+            txdr: 0xff,
+            tx_full: false,
+            rxdr: 0,
+            rrdy: false,
+            trdy: true,
+            roe: false,
+            selected: false,
+            ack: false,
+            dat: 0,
+        }
+    }
+}
+
+impl Efb {
+    /// One rising edge of the Wishbone clock: the acknowledge and data for the next cycle.
+    pub fn wishbone(&mut self, cyc: bool, stb: bool, we: bool, adr: u8, dat: u8) {
+        if !(cyc && stb) || self.ack {
+            self.ack = false;
+            return;
+        }
+        self.ack = true;
+        if we {
+            self.reg[usize::from(adr)] = dat;
+            if adr == SPITXDR {
+                (self.txdr, self.tx_full, self.trdy) = (dat, true, false);
+            }
+        } else if adr == SPISR {
+            self.dat = u8::from(self.selected) << 7
+                | u8::from(self.trdy) << 4
+                | u8::from(self.rrdy) << 3
+                | u8::from(self.roe) << 1;
+        } else if adr == SPIRXDR {
+            (self.dat, self.rrdy, self.roe) = (self.rxdr, false, false);
+        } else {
+            self.dat = self.reg[usize::from(adr)];
+        }
+    }
+
+    /// The byte the slave sends next: the one written to SPITXDR, taken as the byte starts.
+    pub fn start_byte(&mut self) -> u8 {
+        let out = if self.tx_full { self.txdr } else { 0xff };
+        (self.tx_full, self.trdy) = (false, true);
+        out
+    }
+
+    /// The byte that the slave got.
+    pub fn end_byte(&mut self, value: u8) {
+        self.roe = self.rrdy;
+        (self.rxdr, self.rrdy) = (value, true);
+    }
+}
+
+/// A block RAM: port A and port B, each with its width; 8192 bits, or 512 words of 18.
+pub struct Ebr {
+    bits: Vec<u8>,
+    wide: Vec<u32>,
+}
+
+impl Default for Ebr {
+    fn default() -> Self {
+        Ebr {
+            bits: vec![0; 8192],
+            wide: vec![0; 512],
+        }
+    }
+}
+
+/// The bits of the address that a word of `width` bits does not use, and the bits of data it has.
+fn word(width: u8) -> (u32, u32) {
+    match width {
+        1 => (0, 1),
+        2 => (1, 2),
+        4 => (2, 4),
+        9 => (3, 8),
+        _ => panic!("a block RAM {width} bits wide"),
+    }
+}
+
+impl Ebr {
+    pub fn read(&self, width: u8, address: u32) -> u32 {
+        if width == 18 {
+            return self.wide[(address >> 4 & 511) as usize];
+        }
+        let (shift, count) = word(width);
+        let base = (address >> shift) << shift;
+        (0..count)
+            .map(|i| u32::from(self.bits[((base + i) & 8191) as usize]) << i)
+            .sum()
+    }
+
+    pub fn write(&mut self, width: u8, address: u32, value: u32) {
+        if width == 18 {
+            self.wide[(address >> 4 & 511) as usize] = value;
+            return;
+        }
+        let (shift, count) = word(width);
+        let base = (address >> shift) << shift;
+        for i in 0..count {
+            self.bits[((base + i) & 8191) as usize] = (value >> i & 1) as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A byte written 8 bits wide, read 4 bits wide and a bit at a time.
+    #[test]
+    fn widths() {
+        let mut ram = Ebr::default();
+        ram.write(9, 5 << 3, 0xa5);
+        assert_eq!(ram.read(9, 5 << 3 | 7), 0xa5);
+        assert_eq!(ram.read(4, 10 << 2), 0x5);
+        assert_eq!(ram.read(4, 11 << 2), 0xa);
+        assert_eq!(ram.read(1, 5 << 3 | 2), 1);
+        ram.write(18, 3 << 4, 0x2abcd);
+        assert_eq!(ram.read(18, 3 << 4 | 15), 0x2abcd);
+    }
+
+    /// A byte to send is taken once, and a byte received is read once.
+    #[test]
+    fn spi() {
+        let mut efb = Efb::default();
+        assert_eq!(efb.start_byte(), 0xff);
+        efb.wishbone(true, true, true, SPITXDR, 0x13);
+        assert!(efb.ack);
+        efb.wishbone(true, true, true, SPITXDR, 0x14);
+        assert!(!efb.ack);
+        efb.wishbone(true, true, false, SPISR, 0);
+        assert_eq!(efb.dat, 0);
+        assert_eq!(efb.start_byte(), 0x13);
+        assert_eq!(efb.start_byte(), 0xff);
+        efb.selected = true;
+        efb.end_byte(0xa8);
+        efb.wishbone(false, false, false, 0, 0);
+        efb.wishbone(true, true, false, SPISR, 0);
+        assert_eq!(efb.dat, 0x98);
+        efb.wishbone(false, false, false, 0, 0);
+        efb.wishbone(true, true, false, SPIRXDR, 0);
+        assert_eq!(efb.dat, 0xa8);
+        efb.wishbone(false, false, false, 0, 0);
+        efb.wishbone(true, true, false, SPISR, 0);
+        assert_eq!(efb.dat, 0x90);
+    }
+}

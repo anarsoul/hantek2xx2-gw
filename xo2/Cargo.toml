@@ -1,0 +1,18 @@
+# Reads a decoded configuration of the MachXO2-1200 of the scope and runs
+# it on the computer. A crate of its own: the firmware at the top of the
+# repository is built for the scope, this for the computer. See "The pins
+# of the FPGA" in docs/fpga.md and the "xo2" part of ARCHITECTURE.md.
+[package]
+name = "xo2"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Follows and runs a decoded configuration of the MachXO2-1200 of the Hantek 2xx2"
+publish = false
+
+[dependencies]
+# The database of prjtrellis has the tiles in the order of its files.
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[profile.release]
+lto = "thin"

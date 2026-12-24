@@ -1,0 +1,1104 @@
+//! Runs a decoded MachXO2-1200 configuration: its LUTs, flip-flops, RAM and the SPI of the EFB.
+//!
+//! For finding out what the pins of the FPGA do, see "The pins of the FPGA"
+//! in docs/fpga.md. It builds a netlist from a [`Design`], clocks it as the
+//! PLL of the 2C72's configuration does, and talks to it as the processor
+//! does, over the SPI slave of the EFB.
+//!
+//! What is modelled, and from where:
+//!
+//! - A slice as prjtrellis's TRELLIS_SLICE: two LUT4 (`INIT[{D,C,B,A}]`),
+//!   the mux of both by M0 and of FXA and FXB by M1, the carry chain, two
+//!   flip-flops with clock enable and reset, and the 16x4 RAM of a tile.
+//! - The carry chain as yosys's CCU2D of the MachXO2: the carry out of a
+//!   half is the carry in where its LUT4 gives 1, and else the LUT2 of A and
+//!   B with the contents `~INIT[15:12]`.
+//! - An input with nothing routed to it reads 0, a clock enable 1. With that
+//!   the cell that starts every counter here (INIT `f000`, no input) gives
+//!   the carry 0 and the next (`5555`, the lowest bit on A) toggles and
+//!   carries.
+//! - The RAM of a tile, not as prjtrellis has it for the ECP5: data bits 0
+//!   to 3 are the inputs A, B, C, D of the second LUT of slice C, the address
+//!   those of its first LUT, and it is written on every clock. The
+//!   configuration chains such RAMs output 0..3 to input A..D, which fits
+//!   nothing else.
+//! - The block RAM as two ports with their own width, the output registered.
+//!   A port is on while its chip selects are as the word CSDECODE has them;
+//!   write enable (of port A) and clock enable not routed are on, reset is
+//!   not modelled.
+//! - The EFB: its Wishbone port and its SPI slave by bytes, nothing else of
+//!   it.
+//! - The PLL: its four outputs as clocks of 250, 125, 62.5 and 250 MHz with
+//!   edges together, and locked.
+//! - A pad as its data and its output enable, which TSMUX may invert. The
+//!   registers in the pads are not modelled: the three pads that have one
+//!   (PR5A, PT9B, PR9C, the clocks of the ADC and of the DAC, each an ODDR
+//!   of two constants) are not among the outputs.
+//!
+//! One step is 2 ns, half a period of the 250 MHz clock.
+//!
+//! Only the logic behind a signal that changed is worked out again: each
+//! cell of logic has its place in an order in which every cell comes after
+//! those that feed it, and a change of a signal marks the cells that read
+//! it.
+
+use std::collections::HashMap;
+
+use crate::blocks::{Ebr, Efb};
+use crate::design::{Design, Wire, kind, position};
+
+/// The time of a step.
+pub const STEP_NS: u64 = 2;
+/// The primary clocks by the centre mux of this configuration: PCLK0 is CLKOS (125 MHz),
+/// PCLK1 CLKOP (250), PCLK2 CLKOS2 (62.5), PCLK3 CLKOS3 (250): steps for half a period.
+const HALF: [u64; 4] = [2, 1, 4, 1];
+/// The outputs of the PLL and the primary clock that each one is.
+const PLL_OUT: [(&str, u32); 4] = [
+    ("JCLKOP_PLL", 1),
+    ("JCLKOS_PLL", 0),
+    ("JCLKOS2_PLL", 2),
+    ("JCLKOS3_PLL", 3),
+];
+const SLICES: [char; 4] = ['A', 'B', 'C', 'D'];
+const PINS: [char; 4] = ['A', 'B', 'C', 'D'];
+/// The edges of clocks made by logic that are followed in one step.
+const ROUNDS: usize = 50;
+
+/// A signal: its number.
+pub type Sig = u32;
+
+/// The first signal, the constant 1.
+const ONE: Sig = 0;
+
+/// What a pad drives: 0, 1 or, not driving, `Z`.
+pub const Z: u8 = 2;
+
+/// A level of a pad as text.
+pub fn level(value: u8) -> char {
+    match value {
+        0 => '0',
+        1 => '1',
+        _ => 'z',
+    }
+}
+
+/// A cell of logic without a clock.
+#[derive(Clone)]
+enum Cell {
+    Lut {
+        init: u16,
+        a: [Sig; 4],
+        f: Sig,
+    },
+    /// A slice as two halves of a carry chain.
+    Carry {
+        init: [u16; 2],
+        a: [[Sig; 4]; 2],
+        f: [Sig; 2],
+        inject: [bool; 2],
+        fci: Sig,
+        fco: Sig,
+    },
+    /// Two bits of the word of the RAM of a tile at the address `a`.
+    Read {
+        mem: usize,
+        a: [Sig; 4],
+        f: [Sig; 2],
+        bit: u8,
+    },
+    /// `b` where `sel` is 1, else `a`.
+    Mux {
+        a: Sig,
+        b: Sig,
+        sel: Sig,
+        f: Sig,
+    },
+}
+
+impl Cell {
+    fn inputs(&self) -> Vec<Sig> {
+        match self {
+            Cell::Lut { a, .. } | Cell::Read { a, .. } => a.to_vec(),
+            Cell::Carry { a, fci, .. } => a[0].iter().chain(&a[1]).chain([fci]).copied().collect(),
+            Cell::Mux { a, b, sel, .. } => vec![*a, *b, *sel],
+        }
+    }
+
+    fn outputs(&self) -> Vec<Sig> {
+        match self {
+            Cell::Lut { f, .. } | Cell::Mux { f, .. } => vec![*f],
+            Cell::Carry { f, fco, .. } => vec![f[0], f[1], *fco],
+            Cell::Read { f, .. } => f.to_vec(),
+        }
+    }
+}
+
+/// A level that is a signal, a signal inverted, or fixed.
+#[derive(Clone, Copy)]
+enum Level {
+    Is(Sig),
+    Not(Sig),
+    Fixed(bool),
+}
+
+/// Something that happens on an edge of a clock: all of an edge take their inputs first, then change what they drive.
+enum Action {
+    Ff {
+        q: Sig,
+        data: Sig,
+        ce: Level,
+        reset: Option<Level>,
+        value: u8,
+    },
+    /// The write of the RAM of a tile.
+    Ram {
+        mem: usize,
+        address: [Sig; 4],
+        data: [Sig; 4],
+    },
+    /// A port of a block RAM: on while each of `on` is at its level.
+    Ebr {
+        ram: usize,
+        port: usize,
+        on: Vec<(Sig, u8)>,
+        write: Level,
+        address: Vec<Sig>,
+        data: Vec<Sig>,
+    },
+    Efb {
+        cyc: Sig,
+        stb: Sig,
+        we: Sig,
+        adr: Vec<Sig>,
+        dat: Vec<Sig>,
+    },
+}
+
+/// A block RAM and its pins.
+struct Block {
+    ram: Ebr,
+    /// Of port A and B: the width, the outputs, and the output register: what was read one edge before.
+    width: [u8; 2],
+    outs: [Vec<Sig>; 2],
+    latch: [u32; 2],
+}
+
+/// An output pad: its data, its enable, and the level of the enable that turns the pad off.
+#[derive(Clone, Copy)]
+struct Out {
+    data: Sig,
+    enable: Option<Sig>,
+    off: u8,
+}
+
+/// The signals, and which cells are to be worked out again.
+struct Net {
+    v: Vec<u8>,
+    /// The cells that read a signal.
+    readers: Vec<Vec<u32>>,
+    /// A bit for each cell, in the order of `Sim::cells`.
+    dirty: Vec<u64>,
+}
+
+impl Net {
+    fn set(&mut self, s: Sig, value: u8) {
+        let s = s as usize;
+        if self.v[s] != value {
+            self.v[s] = value;
+            for &c in &self.readers[s] {
+                self.dirty[(c / 64) as usize] |= 1 << (c % 64);
+            }
+        }
+    }
+
+    fn get(&self, s: Sig) -> u8 {
+        self.v[s as usize]
+    }
+
+    fn index(&self, a: &[Sig; 4]) -> usize {
+        usize::from(
+            self.get(a[0]) | self.get(a[1]) << 1 | self.get(a[2]) << 2 | self.get(a[3]) << 3,
+        )
+    }
+
+    /// The signals of `list` as the bits of a number, the first the lowest.
+    fn number(&self, list: &[Sig]) -> u64 {
+        list.iter()
+            .enumerate()
+            .map(|(n, &s)| u64::from(self.get(s)) << n)
+            .sum()
+    }
+
+    fn level(&self, level: Level) -> bool {
+        match level {
+            Level::Is(s) => self.get(s) != 0,
+            Level::Not(s) => self.get(s) == 0,
+            Level::Fixed(on) => on,
+        }
+    }
+}
+
+/// The pads that are written down at every change of one of them.
+struct Watch {
+    pads: Vec<Out>,
+    seen: Vec<(u64, Vec<u8>)>,
+}
+
+pub struct Sim {
+    sig: HashMap<Wire, Sig>,
+    names: Vec<Wire>,
+    net: Net,
+    /// The logic, each cell after those that feed it.
+    cells: Vec<Cell>,
+    /// Of an edge of a clock, (signal, level after it): what happens on it.
+    edges: Vec<((Sig, u8), Vec<Action>)>,
+    /// What an edge took as it came, for each of its actions.
+    taken: Vec<u64>,
+    /// The flip-flops with an asynchronous reset: the reset, the output and its value in reset.
+    resets: Vec<(Level, Sig, u8)>,
+    /// The 16x4 RAMs, a word of 4 bits per address, and the cells that read each one.
+    mem: Vec<[u8; 16]>,
+    mem_readers: Vec<Vec<u32>>,
+    blocks: Vec<Block>,
+    pub efb: Efb,
+    efb_out: Vec<Sig>,
+    efb_ack: Sig,
+    /// An input pad: its signal.
+    pads: HashMap<String, Sig>,
+    outs: HashMap<String, Out>,
+    /// The clocks with something on an edge, and their level after the last step.
+    clocks: Vec<Sig>,
+    last: Vec<u8>,
+    primary: [Sig; 4],
+    pub step_no: u64,
+    watch: Option<Watch>,
+}
+
+impl Sim {
+    /// The netlist of a design, at rest.
+    pub fn new(d: &Design) -> Result<Sim, String> {
+        let mut sim = Sim {
+            sig: HashMap::new(),
+            names: Vec::new(),
+            net: Net {
+                v: Vec::new(),
+                readers: Vec::new(),
+                dirty: Vec::new(),
+            },
+            cells: Vec::new(),
+            edges: Vec::new(),
+            taken: Vec::new(),
+            resets: Vec::new(),
+            mem: Vec::new(),
+            mem_readers: Vec::new(),
+            blocks: Vec::new(),
+            efb: Efb::default(),
+            efb_out: Vec::new(),
+            efb_ack: 0,
+            pads: HashMap::new(),
+            outs: HashMap::new(),
+            clocks: Vec::new(),
+            last: Vec::new(),
+            primary: [0; 4],
+            step_no: 0,
+            watch: None,
+        };
+        sim.create(Wire::One, 1);
+        sim.build(d)?;
+        sim.order()?;
+        sim.settle();
+        sim.last = sim.clocks.iter().map(|&c| sim.net.get(c)).collect();
+        Ok(sim)
+    }
+
+    // Signals
+
+    fn create(&mut self, w: Wire, value: u8) -> Sig {
+        let s = self.names.len() as Sig;
+        self.sig.insert(w.clone(), s);
+        self.names.push(w);
+        self.net.v.push(value);
+        s
+    }
+
+    /// The signal of a cell's output.
+    fn out(&mut self, w: Wire) -> Sig {
+        match self.sig.get(&w) {
+            Some(&s) => s,
+            None => self.create(w, 0),
+        }
+    }
+
+    /// The signal that drives the input `w` of a cell. One that no cell drives stays at `idle`.
+    fn input(&mut self, d: &Design, w: Wire, idle: u8) -> Sig {
+        let source = d.source(&w);
+        match self.sig.get(&source) {
+            Some(&s) => s,
+            None => self.create(source, idle),
+        }
+    }
+
+    fn inp(&mut self, d: &Design, at: (i32, i32), name: impl Into<String>) -> Sig {
+        self.input(d, Wire::at(at, name), 0)
+    }
+
+    /// The signal of a wire that a cell drives, or that was asked for as the source of an input.
+    pub fn signal(&self, w: &Wire) -> Option<Sig> {
+        self.sig.get(w).copied()
+    }
+
+    /// The name of a signal.
+    pub fn name(&self, s: Sig) -> String {
+        self.names[s as usize].to_string()
+    }
+
+    /// The level of a signal.
+    pub fn value(&self, s: Sig) -> u8 {
+        self.net.get(s)
+    }
+
+    /// The count of signals, of cells of logic, of things with a clock and of block RAMs.
+    pub fn counts(&self) -> (usize, usize, usize, usize) {
+        (
+            self.names.len(),
+            self.cells.len(),
+            self.edges.iter().map(|(_, actions)| actions.len()).sum(),
+            self.blocks.len(),
+        )
+    }
+
+    // The netlist
+
+    fn build(&mut self, d: &Design) -> Result<(), String> {
+        for n in 0..4 {
+            self.primary[n] = self.out(Wire::Primary(n as u32));
+        }
+        for t in &d.grid {
+            let at = position(t).unwrap_or((-1, -1));
+            let kind = kind(t);
+            if kind == "PLC" && d.tiles.contains_key(t) {
+                self.plc(d, t, at)?;
+            } else if kind.starts_with("EBR0") {
+                self.block_ram(d, t, at)?;
+            } else if kind == "CIB_CFG0" {
+                self.build_efb(d, at);
+            } else if kind.starts_with("GPLL") {
+                for (name, n) in PLL_OUT {
+                    self.sig
+                        .insert(Wire::at(at, name), self.primary[n as usize]);
+                }
+                // Locked: signal 0 is the constant 1.
+                for name in ["JLOCK_PLL", "JINTLOCK_PLL"] {
+                    self.sig.insert(Wire::at(at, name), ONE);
+                }
+            }
+        }
+        let pads = d.pads();
+        for pad in pads.iter().filter(|pad| pad.input()) {
+            let s = self.out(d.pad_wire(&pad.tile, &format!("JPADDI{}_PIO", pad.letter)));
+            self.net.v[s as usize] = 1;
+            self.pads.insert(pad.name.clone(), s);
+        }
+        // The three clock outputs, made by an ODDR from two constants, are left out: see the top of this file.
+        for pad in pads
+            .iter()
+            .filter(|pad| pad.output() && pad.iologic == "NONE")
+        {
+            let p = pad.letter;
+            let enable = d.pad_wire(&pad.tile, &format!("PADDT{p}_PIO"));
+            let data = self.input(d, d.pad_wire(&pad.tile, &format!("PADDO{p}_PIO")), 0);
+            let enable = d.routed(&enable).then(|| self.input(d, enable, 0));
+            // The pad drives while its T is low, or high with TSMUX INV.
+            let off = if d.is(&pad.tile, &format!("IOLOGIC{p}.TSMUX"), "INV") {
+                0
+            } else {
+                1
+            };
+            self.outs
+                .insert(pad.name.clone(), Out { data, enable, off });
+        }
+        Ok(())
+    }
+
+    fn lut(
+        &mut self,
+        d: &Design,
+        t: &str,
+        at: (i32, i32),
+        k: usize,
+    ) -> Result<(u16, [Sig; 4]), String> {
+        let name = format!("SLICE{}.K{}.INIT", SLICES[k / 2], k % 2);
+        let init = d
+            .setting(t, &name)
+            .and_then(|init| u16::from_str_radix(init, 2).ok())
+            .ok_or(format!("{t} has no {name}"))?;
+        Ok((init, PINS.map(|p| self.inp(d, at, format!("{p}{k}_SLICE")))))
+    }
+
+    fn plc(&mut self, d: &Design, t: &str, at: (i32, i32)) -> Result<(), String> {
+        let ram = d.is(t, "SLICEC.MODE", "RAMW");
+        let mem = self.mem.len();
+        if ram {
+            self.mem.push([0; 16]);
+            let data = PINS.map(|p| self.inp(d, at, format!("{p}5_SLICE")));
+            let address = PINS.map(|p| self.inp(d, at, format!("{p}4_SLICE")));
+            self.clocked(d, Some(t), at, 2, None, Action::Ram { mem, address, data });
+        }
+        for (i, s) in SLICES.into_iter().enumerate() {
+            let mode = d.setting(t, &format!("SLICE{s}.MODE"));
+            let (k0, k1) = (2 * i, 2 * i + 1);
+            let (f0, f1) = (
+                self.out(Wire::at(at, format!("F{k0}_SLICE"))),
+                self.out(Wire::at(at, format!("F{k1}_SLICE"))),
+            );
+            let (m0, m1) = (
+                self.inp(d, at, format!("M{k0}_SLICE")),
+                self.inp(d, at, format!("M{k1}_SLICE")),
+            );
+            if mode == Some("RAMW") {
+                continue;
+            }
+            let (i0, a0) = self.lut(d, t, at, k0)?;
+            let (i1, a1) = self.lut(d, t, at, k1)?;
+            if mode == Some("DPRAM") {
+                // Both LUTs have the address on their inputs: the first is read.
+                if !ram {
+                    return Err(format!("{t} reads a RAM that it does not have"));
+                }
+                self.cells.push(Cell::Read {
+                    mem,
+                    a: a0,
+                    f: [f0, f1],
+                    bit: 2 * i as u8,
+                });
+            } else if mode == Some("CCU2") {
+                let fci = self.inp(
+                    d,
+                    at,
+                    if i == 0 {
+                        "FCI_SLICE".to_string()
+                    } else {
+                        format!("FCI{s}_SLICE")
+                    },
+                );
+                let fco = self.out(Wire::at(
+                    at,
+                    if i == 3 {
+                        "FCO_SLICE".to_string()
+                    } else {
+                        format!("FCO{s}_SLICE")
+                    },
+                ));
+                let inject = [0, 1].map(|n| d.is(t, &format!("SLICE{s}.CCU2.INJECT1_{n}"), "YES"));
+                self.cells.push(Cell::Carry {
+                    init: [i0, i1],
+                    a: [a0, a1],
+                    f: [f0, f1],
+                    inject,
+                    fci,
+                    fco,
+                });
+            } else {
+                self.cells.push(Cell::Lut {
+                    init: i0,
+                    a: a0,
+                    f: f0,
+                });
+                self.cells.push(Cell::Lut {
+                    init: i1,
+                    a: a1,
+                    f: f1,
+                });
+            }
+            let f5 = self.out(Wire::at(at, format!("F5{s}_SLICE")));
+            self.cells.push(Cell::Mux {
+                a: f0,
+                b: f1,
+                sel: m0,
+                f: f5,
+            });
+            let fx = self.out(Wire::at(at, format!("FX{s}_SLICE")));
+            let (fxa, fxb) = (
+                self.inp(d, at, format!("FXA{s}_SLICE")),
+                self.inp(d, at, format!("FXB{s}_SLICE")),
+            );
+            self.cells.push(Cell::Mux {
+                a: fxa,
+                b: fxb,
+                sel: m1,
+                f: fx,
+            });
+        }
+        for (i, s) in SLICES.into_iter().enumerate() {
+            if matches!(d.setting(t, &format!("CLK{i}.CLKMUX")), Some("0" | "1")) {
+                continue;
+            }
+            if !d.is(t, &format!("SLICE{s}.REGMODE"), "FF") {
+                return Err(format!("{t}: slice {s} has a latch"));
+            }
+            let ce = self.input(d, Wire::at(at, format!("CE{i}_SLICE")), 1);
+            let ce = match d.setting(t, &format!("SLICE{s}.CEMUX")) {
+                Some("CE") => Level::Is(ce),
+                Some("INV") => Level::Not(ce),
+                Some("0") => Level::Fixed(false),
+                Some("1") => Level::Fixed(true),
+                other => return Err(format!("{t}: CEMUX of slice {s} is {other:?}")),
+            };
+            let mut reset = None;
+            if !d.is(t, &format!("LSR{i}.LSRONMUX"), "0") {
+                let s = self.inp(d, at, format!("LSR{i}_SLICE"));
+                reset = Some(if d.is(t, &format!("LSR{i}.LSRMUX"), "INV") {
+                    Level::Not(s)
+                } else {
+                    Level::Is(s)
+                });
+            }
+            let asynchronous = d.is(t, &format!("LSR{i}.SRMODE"), "ASYNC");
+            for k in [2 * i, 2 * i + 1] {
+                let q = self.out(Wire::at(at, format!("Q{k}_SLICE")));
+                let value = u8::from(d.is(t, &format!("SLICE{s}.REG{}.REGSET", k % 2), "SET"));
+                self.net.v[q as usize] = value;
+                let pin = if d.is(t, &format!("SLICE{s}.REG{}.SD", k % 2), "1") {
+                    "DI"
+                } else {
+                    "M"
+                };
+                let data = self.inp(d, at, format!("{pin}{k}_SLICE"));
+                if let Some(reset) = reset
+                    && asynchronous
+                {
+                    self.resets.push((reset, q, value));
+                }
+                self.clocked(
+                    d,
+                    Some(t),
+                    at,
+                    i,
+                    None,
+                    Action::Ff {
+                        q,
+                        data,
+                        ce,
+                        reset,
+                        value,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Something that happens on the edge of the clock of slice `i` of a tile, or of `wire`.
+    fn clocked(
+        &mut self,
+        d: &Design,
+        t: Option<&str>,
+        at: (i32, i32),
+        i: usize,
+        wire: Option<Wire>,
+        action: Action,
+    ) {
+        let falling =
+            wire.is_none() && t.is_some_and(|t| d.is(t, &format!("CLK{i}.CLKMUX"), "INV"));
+        let w = wire.unwrap_or_else(|| Wire::at(at, format!("CLK{i}_SLICE")));
+        let edge = (self.input(d, w, 0), u8::from(!falling));
+        match self.edges.iter_mut().find(|(e, _)| *e == edge) {
+            Some((_, actions)) => actions.push(action),
+            None => self.edges.push((edge, vec![action])),
+        }
+    }
+
+    fn bus(&mut self, d: &Design, at: (i32, i32), name: &str, count: usize) -> Vec<Sig> {
+        (0..count)
+            .map(|n| self.inp(d, at, format!("J{name}{n}_EBR")))
+            .collect()
+    }
+
+    fn block_ram(&mut self, d: &Design, t: &str, at: (i32, i32)) -> Result<(), String> {
+        let (row, col) = at;
+        let tile = |col| {
+            let found =
+                d.at.get(&(row, col))
+                    .and_then(|tiles| tiles.iter().find(|x| x.starts_with("EBR")));
+            found.ok_or(format!(
+                "{t}: no tile of the block RAM in column {}",
+                col + 1
+            ))
+        };
+        let (middle, last) = (tile(col + 1)?, tile(col + 2)?);
+        if d.is(t, "EBR.MODE", "NONE") && d.is(middle, "EBR.MODE", "NONE") {
+            return Ok(());
+        }
+        let ram = self.blocks.len();
+        let wide = d.is(middle, "EBR.PDPW8KC.DATA_WIDTH_R", "18");
+        let width = |tile: &str, name: &str| {
+            if wide {
+                18
+            } else {
+                d.setting(tile, name)
+                    .and_then(|w| w.parse().ok())
+                    .unwrap_or(9)
+            }
+        };
+        let width = [
+            width(last, "EBR.DP8KC.DATA_WIDTH_A"),
+            width(middle, "EBR.DP8KC.DATA_WIDTH_B"),
+        ];
+        let mut outs = [Vec::new(), Vec::new()];
+        for (n, port) in ['A', 'B'].into_iter().enumerate() {
+            let address = self.bus(d, at, &format!("AD{port}"), 13);
+            let mut data = self.bus(d, at, "DIA", 9);
+            if wide {
+                data.extend(self.bus(d, at, "DIB", 9));
+            }
+            let select = d
+                .setting(middle, &format!("EBR.CSDECODE_{port}"))
+                .unwrap_or("000")
+                .as_bytes();
+            let mut on = Vec::new();
+            for (cs, &want) in select.iter().enumerate().take(3) {
+                // The port is on while its three chip selects are what CSDECODE says, the character
+                // number `cs` of the word as it is printed for CSn; one that is not routed reads 0.
+                let w = Wire::at(at, format!("JCS{port}{cs}_EBR"));
+                if d.routed(&w) {
+                    on.push((self.input(d, w, 0), want - b'0'));
+                } else if want == b'1' {
+                    on.push((ONE, 0)); // never
+                }
+            }
+            let enable = Wire::at(at, format!("JCE{port}_EBR"));
+            if d.routed(&enable) {
+                on.push((self.input(d, enable, 0), 1));
+            }
+            let write = Wire::at(at, format!("JWE{port}_EBR"));
+            let write = if d.routed(&write) {
+                Level::Is(self.input(d, write, 0))
+            } else {
+                Level::Fixed(port == 'A')
+            };
+            outs[n] = (0..9)
+                .map(|bit| self.out(Wire::at(at, format!("JDO{port}{bit}_EBR"))))
+                .collect();
+            let clock = Wire::at(at, format!("JCLK{port}_EBR"));
+            self.clocked(
+                d,
+                None,
+                at,
+                0,
+                Some(clock),
+                Action::Ebr {
+                    ram,
+                    port: n,
+                    on,
+                    write,
+                    address,
+                    data,
+                },
+            );
+        }
+        self.blocks.push(Block {
+            ram: Ebr::default(),
+            width,
+            outs,
+            latch: [0; 2],
+        });
+        Ok(())
+    }
+
+    fn build_efb(&mut self, d: &Design, at: (i32, i32)) {
+        let adr = (0..8)
+            .map(|n| self.inp(d, at, format!("JWBADRI{n}_EFB")))
+            .collect();
+        let dat = (0..8)
+            .map(|n| self.inp(d, at, format!("JWBDATI{n}_EFB")))
+            .collect();
+        self.efb_out = (0..8)
+            .map(|n| self.out(Wire::at(at, format!("JWBDATO{n}_EFB"))))
+            .collect();
+        self.efb_ack = self.out(Wire::at(at, "JWBACKO_EFB"));
+        let [cyc, stb, we] = ["CYC", "STB", "WE"].map(|n| self.inp(d, at, format!("JWB{n}I_EFB")));
+        self.clocked(
+            d,
+            None,
+            at,
+            0,
+            Some(Wire::at(at, "JWBCLKI_EFB")),
+            Action::Efb {
+                cyc,
+                stb,
+                we,
+                adr,
+                dat,
+            },
+        );
+    }
+
+    /// Puts the cells in an order in which each one comes after those that feed it.
+    fn order(&mut self) -> Result<(), String> {
+        let cells = std::mem::take(&mut self.cells);
+        let mut producer = vec![usize::MAX; self.names.len()];
+        for (n, cell) in cells.iter().enumerate() {
+            for o in cell.outputs() {
+                producer[o as usize] = n;
+            }
+        }
+        let inputs: Vec<Vec<Sig>> = cells.iter().map(Cell::inputs).collect();
+        let mut order = Vec::with_capacity(cells.len());
+        // 0: not seen, 1: on the way, 2: placed.
+        let mut state = vec![0u8; cells.len()];
+        for start in 0..cells.len() {
+            if state[start] != 0 {
+                continue;
+            }
+            state[start] = 1;
+            let mut stack = vec![(start, 0)];
+            while let Some(&(n, next)) = stack.last() {
+                let Some(&i) = inputs[n].get(next) else {
+                    state[n] = 2;
+                    order.push(n);
+                    stack.pop();
+                    continue;
+                };
+                stack.last_mut().expect("just seen").1 += 1;
+                let p = producer[i as usize];
+                if p == usize::MAX || state[p] == 2 {
+                    continue;
+                }
+                if state[p] == 1 {
+                    return Err(format!("a loop of logic through {}", self.name(i)));
+                }
+                state[p] = 1;
+                stack.push((p, 0));
+            }
+        }
+        self.cells = order.iter().map(|&n| cells[n].clone()).collect();
+        self.net.readers = vec![Vec::new(); self.names.len()];
+        self.mem_readers = vec![Vec::new(); self.mem.len()];
+        for (n, cell) in self.cells.iter().enumerate() {
+            let mut inputs = cell.inputs();
+            inputs.sort_unstable();
+            inputs.dedup();
+            for i in inputs {
+                self.net.readers[i as usize].push(n as u32);
+            }
+            if let Cell::Read { mem, .. } = cell {
+                self.mem_readers[*mem].push(n as u32);
+            }
+        }
+        // Everything is worked out once.
+        self.net.dirty = vec![u64::MAX; self.cells.len().div_ceil(64)];
+        if let Some(last) = self.net.dirty.last_mut()
+            && !self.cells.len().is_multiple_of(64)
+        {
+            *last = (1 << (self.cells.len() % 64)) - 1;
+        }
+        self.clocks = self.edges.iter().map(|((clock, _), _)| *clock).collect();
+        self.clocks.sort_unstable();
+        self.clocks.dedup();
+        Ok(())
+    }
+
+    // Running
+
+    /// A cell of logic from its inputs.
+    fn work(&mut self, n: usize) {
+        let net = &mut self.net;
+        match &self.cells[n] {
+            Cell::Lut { init, a, f } => net.set(*f, (init >> net.index(a) & 1) as u8),
+            Cell::Carry {
+                init,
+                a,
+                f,
+                inject,
+                fci,
+                fco,
+            } => {
+                let mut c = net.get(*fci);
+                for half in 0..2 {
+                    let l = (init[half] >> net.index(&a[half]) & 1) as u8;
+                    if inject[half] {
+                        net.set(f[half], l);
+                        c &= l;
+                    } else {
+                        net.set(f[half], l ^ c);
+                        if l == 0 {
+                            c = (!init[half]
+                                >> 12
+                                >> (net.get(a[half][0]) | net.get(a[half][1]) << 1)
+                                & 1) as u8;
+                        }
+                    }
+                }
+                net.set(*fco, c);
+            }
+            Cell::Read { mem, a, f, bit } => {
+                let x = self.mem[*mem][net.index(a)] >> bit;
+                net.set(f[0], x & 1);
+                net.set(f[1], x >> 1 & 1);
+            }
+            Cell::Mux { a, b, sel, f } => {
+                net.set(*f, net.get(if net.get(*sel) != 0 { *b } else { *a }))
+            }
+        }
+    }
+
+    /// The logic and the asynchronous resets, until nothing moves.
+    fn settle(&mut self) {
+        loop {
+            for word in 0..self.net.dirty.len() {
+                // A cell marks only cells after it.
+                while self.net.dirty[word] != 0 {
+                    let bit = self.net.dirty[word].trailing_zeros() as usize;
+                    self.net.dirty[word] &= !(1 << bit);
+                    self.work(word * 64 + bit);
+                }
+            }
+            let mut moved = false;
+            for &(reset, q, value) in &self.resets {
+                if self.net.level(reset) && self.net.get(q) != value {
+                    self.net.set(q, value);
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+    }
+
+    /// All that is on an edge: its inputs are taken first, then what it drives changes.
+    fn edge(&mut self, n: usize) {
+        let net = &mut self.net;
+        let actions = &self.edges[n].1;
+        self.taken.clear();
+        for action in actions {
+            self.taken.push(match action {
+                Action::Ff {
+                    q,
+                    data,
+                    ce,
+                    reset,
+                    value,
+                } => {
+                    if reset.is_some_and(|reset| net.level(reset)) {
+                        u64::from(*value)
+                    } else {
+                        u64::from(net.get(if net.level(*ce) { *data } else { *q }))
+                    }
+                }
+                Action::Ram { address, data, .. } => {
+                    (net.index(address) | net.index(data) << 4) as u64
+                }
+                Action::Ebr {
+                    on,
+                    write,
+                    address,
+                    data,
+                    ..
+                } => {
+                    let on = on.iter().all(|&(s, want)| net.get(s) == want);
+                    u64::from(on)
+                        | u64::from(net.level(*write)) << 1
+                        | net.number(address) << 2
+                        | net.number(data) << 15
+                }
+                Action::Efb {
+                    cyc,
+                    stb,
+                    we,
+                    adr,
+                    dat,
+                } => net.number(&[*cyc, *stb, *we]) | net.number(adr) << 3 | net.number(dat) << 11,
+            });
+        }
+        for (action, &taken) in actions.iter().zip(&self.taken) {
+            match action {
+                Action::Ff { q, .. } => net.set(*q, taken as u8),
+                Action::Ram { mem, .. } => {
+                    let (address, data) = ((taken & 15) as usize, (taken >> 4) as u8);
+                    if self.mem[*mem][address] != data {
+                        self.mem[*mem][address] = data;
+                        for &c in &self.mem_readers[*mem] {
+                            net.dirty[(c / 64) as usize] |= 1 << (c % 64);
+                        }
+                    }
+                }
+                Action::Ebr { ram, port, .. } => {
+                    let block = &mut self.blocks[*ram];
+                    let width = block.width[*port];
+                    let value = block.latch[*port];
+                    if width != 18 {
+                        for (bit, &s) in block.outs[*port].iter().enumerate() {
+                            net.set(s, (value >> bit & 1) as u8);
+                        }
+                    } else if *port == 1 {
+                        // 18 bits wide: port A writes, port B reads, the word on the outputs of both.
+                        for (bit, &s) in block.outs[0].iter().chain(&block.outs[1]).enumerate() {
+                            net.set(s, (value >> bit & 1) as u8);
+                        }
+                    }
+                    if taken & 1 != 0 {
+                        let (address, data) = ((taken >> 2 & 0x1fff) as u32, (taken >> 15) as u32);
+                        if taken & 2 != 0 {
+                            block.ram.write(width, address, data);
+                        }
+                        block.latch[*port] = block.ram.read(width, address);
+                    }
+                }
+                Action::Efb { .. } => {
+                    self.efb.wishbone(
+                        taken & 1 != 0,
+                        taken & 2 != 0,
+                        taken & 4 != 0,
+                        (taken >> 3) as u8,
+                        (taken >> 11) as u8,
+                    );
+                    net.set(self.efb_ack, u8::from(self.efb.ack));
+                    for (bit, &s) in self.efb_out.iter().enumerate() {
+                        net.set(s, self.efb.dat >> bit & 1);
+                    }
+                }
+            }
+        }
+    }
+
+    /// After a change of clocks or inputs: flip-flops on every edge that follows, until nothing moves.
+    pub fn propagate(&mut self) {
+        self.follow();
+        if let Some(mut watch) = self.watch.take() {
+            let now: Vec<u8> = watch.pads.iter().map(|&out| self.drives(out)).collect();
+            if watch.seen.last().is_none_or(|(_, last)| *last != now) {
+                watch.seen.push((self.step_no, now));
+            }
+            self.watch = Some(watch);
+        }
+    }
+
+    fn follow(&mut self) {
+        let mut fired = Vec::new();
+        for _ in 0..ROUNDS {
+            self.settle();
+            fired.clear();
+            for (n, &c) in self.clocks.iter().enumerate() {
+                let now = self.net.get(c);
+                if now != self.last[n] {
+                    self.last[n] = now;
+                    fired.extend(self.edges.iter().position(|(edge, _)| *edge == (c, now)));
+                }
+            }
+            if fired.is_empty() {
+                return;
+            }
+            for &n in &fired {
+                self.edge(n);
+            }
+        }
+        panic!("the clocks do not come to rest");
+    }
+
+    /// `count` steps of 2 ns.
+    pub fn step(&mut self, count: u64) {
+        for _ in 0..count {
+            self.step_no += 1;
+            for (n, half) in HALF.into_iter().enumerate() {
+                if self.step_no.is_multiple_of(half) {
+                    let clock = self.primary[n];
+                    self.net.set(clock, self.net.get(clock) ^ 1);
+                }
+            }
+            self.propagate();
+        }
+    }
+
+    fn input_pad(&self, pad: &str) -> Sig {
+        *self
+            .pads
+            .get(pad)
+            .unwrap_or_else(|| panic!("{pad} is not an input of this configuration"))
+    }
+
+    /// Puts a level on an input pad, for the logic to follow at the next step or `propagate`.
+    pub fn put(&mut self, pad: &str, value: u8) {
+        self.net.set(self.input_pad(pad), value);
+    }
+
+    /// Puts a level on an input pad and lets the logic follow.
+    pub fn set(&mut self, pad: &str, value: u8) {
+        self.put(pad, value);
+        self.propagate();
+    }
+
+    fn drives(&self, out: Out) -> u8 {
+        match out.enable {
+            Some(enable) if self.net.get(enable) == out.off => Z,
+            _ => self.net.get(out.data),
+        }
+    }
+
+    fn output_pad(&self, name: &str) -> Out {
+        *self
+            .outs
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} is not an output of this configuration"))
+    }
+
+    /// What an output pad drives: 0, 1 or `Z`.
+    pub fn pad(&self, name: &str) -> u8 {
+        self.drives(self.output_pad(name))
+    }
+
+    /// The output pads.
+    pub fn outputs(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.outs.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// The pads in `pads` at every change of one of them during `transfer` and the 3 us after it, with the step.
+    pub fn frame(&mut self, pads: &[&str], transfer: impl FnOnce(&mut Sim)) -> Vec<(u64, Vec<u8>)> {
+        self.watch = Some(Watch {
+            pads: pads.iter().map(|pad| self.output_pad(pad)).collect(),
+            seen: Vec::new(),
+        });
+        transfer(self);
+        self.step(1500);
+        self.watch
+            .take()
+            .map(|watch| watch.seen)
+            .unwrap_or_default()
+    }
+
+    // The processor's side
+
+    /// A transfer with the chip select PB4C low: the bytes of `data`, then `read` bytes of ff. Returns what came back.
+    pub fn spi(&mut self, data: &[u8], read: usize) -> Vec<u8> {
+        const SELECT: &str = "PB4C";
+        const BYTE_STEPS: u64 = 224;
+        let mut back = Vec::new();
+        self.set(SELECT, 0);
+        self.efb.selected = true;
+        self.step(16);
+        for &b in data.iter().chain(std::iter::repeat_n(&0xff, read)) {
+            back.push(self.efb.start_byte());
+            self.step(BYTE_STEPS);
+            self.efb.end_byte(b);
+        }
+        self.step(64);
+        self.efb.selected = false;
+        self.set(SELECT, 1);
+        self.step(64);
+        back
+    }
+
+    /// Writes the `size` bytes of `value` to a register, the lowest first.
+    pub fn write(&mut self, register: u8, value: u32, size: usize) {
+        let mut data = vec![0xa8, register];
+        data.extend(&value.to_le_bytes()[..size]);
+        self.spi(&data, 0);
+    }
+
+    /// Reads `size` bytes of a register.
+    pub fn read(&mut self, register: u8, size: usize) -> Vec<u8> {
+        self.spi(&[0xa0, register, 0xa0], size).split_off(3)
+    }
+}
