@@ -1,0 +1,26 @@
+diff --git a/himbaechel/uarch/machxo2/bitstream.cc b/himbaechel/uarch/machxo2/bitstream.cc
+index 5b8df098..ab2364f8 100644
+--- a/himbaechel/uarch/machxo2/bitstream.cc
++++ b/himbaechel/uarch/machxo2/bitstream.cc
+@@ -786,6 +786,8 @@ struct MachXO2Bitgen
+                 std::string tile = uarch->get_tile_by_type(t ? "PIC_T_DUMMY_VIQ" : "PIC_B_DUMMY_VIQ_VREF");
+                 cc.tiles[tile].add_enum(clkdiv + ".DIV", str_or_default(ci->params, id_DIV, "2.0"));
+                 cc.tiles[tile].add_enum(clkdiv + ".GSR", str_or_default(ci->params, id_GSR, "DISABLED"));
++            } else if (ci->type == id_EFB) {
++                // The EFB has no bits of its own: its pins are fixed connections.
+             } else {
+                 NPNR_ASSERT_FALSE("unsupported cell type");
+             }
+diff --git a/himbaechel/uarch/machxo2/machxo2.cc b/himbaechel/uarch/machxo2/machxo2.cc
+index 79f6a18a..c7b9984d 100644
+--- a/himbaechel/uarch/machxo2/machxo2.cc
++++ b/himbaechel/uarch/machxo2/machxo2.cc
+@@ -437,6 +437,8 @@ TimingPortClass MachXO2Impl::getPortTimingClass(const CellInfo *cell, IdString p
+         return TMG_IGNORE;
+     } else if (cell->type.in(id_SEDFA, id_GSR, id_JTAGF)) {
+         return (cell->ports.at(port).type == PORT_OUT) ? TMG_STARTPOINT : TMG_ENDPOINT;
++    } else if (cell->type == id_EFB) {
++        return (cell->ports.at(port).type == PORT_OUT) ? TMG_STARTPOINT : TMG_ENDPOINT;
+     } else if (cell->type.in(id_OSCH, id_OSCJ)) {
+         if (port == id_OSC)
+             return TMG_GEN_CLOCK;

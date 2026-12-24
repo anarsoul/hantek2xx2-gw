@@ -174,7 +174,7 @@ def parse(data, db, log):
         elif op == 0x72:
             # Not in prjtrellis. Its length here is that of the stream
             # from Hantek's update file, where USERCODE follows it.
-            log(f"{at:#06x} 72 (unknown) {s.bytes(13).hex(' ')}")
+            log(f"{at:#06x} 72 (not in prjtrellis; the registers of the EFB, as it seems) {s.bytes(13).hex(' ')}")
         elif op == 0xF6:
             s.bytes(3)
             word = int.from_bytes(s.bytes(4), "big")

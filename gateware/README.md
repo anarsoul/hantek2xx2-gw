@@ -1,0 +1,89 @@
+# A gateware of our own: a trial of the tools
+
+What it takes to write a configuration for the FPGA of the scope in place of Hantek's.
+Started on 2026-12-23.
+Nothing here was loaded into a device, and nothing here can be yet: no program in this repository writes the FPGA.
+
+## What is here
+
+- `trial.v`, `trial.lpf`: a design that uses what a gateware for the scope needs.
+  The PLL with its four outputs (250, 125, 62.5 and 250 MHz from 25 MHz), the EFB with its SPI slave and a Wishbone master for it, a block RAM written on one clock and read on another, and a few registers with the framing of Hantek's (`a8`, `a0`).
+  It is not a gateware for the scope.
+- `nextpnr-efb.patch`: what nextpnr lacks for the EFB, see below.
+
+## Building it
+
+With yosys, nextpnr-himbaechel with the patch, and `ecppack` of prjtrellis with a database that has the MachXO2 (`--db`):
+
+    yosys -q -p "synth_lattice -family xo2 -top top -json trial.json" trial.v
+    nextpnr-himbaechel --device LCMXO2-1200HC-4TG100C --json trial.json \
+        -o lpf=trial.lpf -o textcfg=trial.config --timing-allow-fail
+    ecppack --db prjtrellis-db --compress trial.config trial.bit
+
+Then, to run it on the computer as Hantek's configuration is run:
+
+    tools/xo2unpack.py gateware/trial.bit --db prjtrellis-db > trial2.config
+
+and `xo2::sim::Sim` on `trial2.config`.
+`xo2 sim` itself asks for the pads of Hantek's design and does not run the trial.
+
+## What was found
+
+- **The open tools are enough.** yosys 0.66, nextpnr 0.11.1 (commit `3e606a97`) and prjtrellis place, route and pack the trial.
+  `tools/xo2unpack.py` decodes the result with no bit that the database does not name, and `xo2/` runs it:
+  the trial answers a read of register 05 over the SPI of the EFB.
+- **nextpnr knows the EFB as a block but cannot use it.**
+  Its database has the block and its pins, but the code has no timing class for its ports and its bitstream writer stops at it.
+  `nextpnr-efb.patch` adds both, four lines.
+  The EFB has no bits of its own in the configuration: its pins are fixed connections, and Hantek's configuration has none for it either. yosys has no `EFB` for the MachXO2:
+  `trial.v` declares it as a black box, with the names of the pins that nextpnr has.
+- **The SPI of the EFB has to be turned on by the design.**
+  Hantek's stream has a command `72` that prjtrellis does not know, with the start values of the registers `54` to `5d` of the EFB, `80` in `55` among them ("Decoding the configuration" in `docs/fpga.md`).
+  `ecppack` does not write it.
+  The trial writes `80` to register `55` over Wishbone after the start instead.
+- **Only the chip select goes through the routing.**
+  Hantek's design routes the pad `PB4C` to the pin `SPISCSN` of the EFB and to its logic, and nothing to the clock and the data of the SPI:
+  those are the pins of the configuration port, which the EFB has by itself while `SLAVE_SPI_PORT` is `ENABLE`.
+  The trial does the same.
+  A first try with the clock and the data as pads of the design was routed too, and was not run.
+- **A byte for the SPI is sent two bytes later.**
+  In `xo2/`'s model of the EFB, what the design writes to the register `59` after a byte came in goes out with the byte after the next one.
+  This is why a read has a byte that is ignored after the register.
+- **The package cannot be told from the pads.**
+  The 50 pads that Hantek's design uses are all in the TQFP100, the TQFP144 and the csBGA132.
+  The trial names the pins of the TQFP100; the configuration is the same for the three, as it has pads and not pins.
+- **250 MHz is not given.**
+  At the speed grade `-4` the trial reaches 173 MHz on the clock of the generator, with an adder of 32 bits that takes a number from another clock.
+  Hantek's design has 184 flip-flops on that clock.
+  The speed grade is on the chip, which was not looked at.
+- **The registers of the trial read as zero** in `xo2/`, with a RAM and with flip-flops: a fault of `trial.v` that was not looked for.
+  Its chip select goes through a synchronizer, which Hantek's leaves out ("The clocks of the FPGA" in `docs/fpga.md`).
+
+## Loading it without writing the flash
+
+Not tried.
+From FPGA-TN-02155-5.1, section 9.4 and figure 9.3, "MachXO2 Slave SPI/I2C SRAM Configuration Flow", for the port of PB4:
+
+1. `79 00 00`, refresh; then nothing on the port for tREFRESH, 1.9 ms typical for the 1200.
+2. `c6 00 00`, offline mode with the SRAM as its target (`c6 08` is the flash).
+   All pins of the design are tri-stated from here on.
+3. `0e 01 00 00`, erase the SRAM; wait 200 us.
+4. `3c 00 00 00` and four bytes of status: DONE (bit 8), busy (12) and fail (13) are 0.
+5. `7a 00 00 00` and the `.bit` file, compressed or not, with the chip select low for all of it.
+6. The status again: DONE is 1, busy and fail are 0.
+7. `26 00 00`, then `ff ff ff ff`.
+
+The flash is not written: Hantek's design is loaded again when the power was off, after a refresh, or with PROGRAMN low.
+The port stays on after the load only if the design that was loaded has `SLAVE_SPI_PORT` `ENABLE`.
+
+What speaks against relying on it:
+
+- The guide has this flow since its revision 4.3 of November 2021, and only as the figure.
+  Its older text (TN1204, 2017) and Lattice's answer 1422 say that the slave SPI port cannot write the SRAM, and the list of commands of the guide still has no `7a`.
+  The guide does not say whether it depends on the revision of the chip.
+- No open program was found that does it over SPI. openFPGALoader sends the same commands over JTAG.
+- The erase of the SRAM is `0e 01`.
+  The same command with `04` erases the configuration flash, with `08` the UFM, where the calibration is, and with `02` the feature row.
+  `c6 08` in place of `c6 00` opens the flash for what follows.
+  See "Not erasing the FPGA" in `docs/fpga.md`: no program in this repository has an erase, and this would be the first.
+- What a load that is cut short does is not written anywhere; the pins stay tri-stated then, and the power off and on brings Hantek's design back.
