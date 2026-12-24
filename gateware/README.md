@@ -52,10 +52,11 @@ and `xo2::sim::Sim` on `trial2.config`.
 - **The package cannot be told from the pads.**
   The 50 pads that Hantek's design uses are all in the TQFP100, the TQFP144 and the csBGA132.
   The trial names the pins of the TQFP100; the configuration is the same for the three, as it has pads and not pins.
+  The chip of a 2C72 is marked `LCMXO2-1200HC-4TG100C`, the TQFP100 (`docs/jtag.md`).
 - **250 MHz is not given.**
   At the speed grade `-4` the trial reaches 173 MHz on the clock of the generator, with an adder of 32 bits that takes a number from another clock.
   Hantek's design has 184 flip-flops on that clock.
-  The speed grade is on the chip, which was not looked at.
+  The chip of a 2C72 is of that grade, by its marking.
 - **The registers of the trial read as zero** in `xo2/`, with a RAM and with flip-flops: a fault of `trial.v` that was not looked for.
   Its chip select goes through a synchronizer, which Hantek's leaves out ("The clocks of the FPGA" in `docs/fpga.md`).
 
