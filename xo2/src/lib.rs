@@ -10,4 +10,6 @@ pub mod blocks;
 pub mod cdc;
 pub mod design;
 pub mod pins;
+pub mod run;
 pub mod sim;
+pub mod trial;

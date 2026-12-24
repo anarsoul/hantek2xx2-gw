@@ -10,6 +10,7 @@ Nothing here was loaded into a device, and nothing here can be yet: no program i
   The PLL with its four outputs (250, 125, 62.5 and 250 MHz from 25 MHz), the EFB with its SPI slave and a Wishbone master for it, a block RAM written on one clock and read on another, registers with the framing of Hantek's (`a8`, `a0`), and a phase accumulator and a pulse train at 250 MHz.
   It is not a gateware for the scope.
 - `nextpnr-efb.patch`: what nextpnr lacks for the EFB, see below.
+- `test.sh`: builds the trial with the seeds that it is given and checks each result, see "Checking it".
 
 ## Building it
 
@@ -24,8 +25,27 @@ Then, to run it on the computer as Hantek's configuration is run:
 
     tools/xo2unpack.py gateware/trial.bit --db prjtrellis-db > trial2.config
 
-and `xo2::sim::Sim` on `trial2.config`.
-`xo2 sim` itself asks for the pads of Hantek's design and does not run the trial.
+and `xo2 run` or `xo2 trial` on `trial2.config`.
+`xo2 sim` asks for the pads of Hantek's design and does not run the trial.
+
+## Checking it
+
+    gateware/test.sh prjtrellis-db 1 2 3 4 5 6
+
+builds the trial with each of these values of `--seed`, about 12 s for one, and ends with 1 if a clock does not pass or `xo2 trial` finds a fault.
+`NEXTPNR` names nextpnr if it is not in the `PATH`, and `CHIPDB` its file `chipdb-LCMXO2-1200.bin` if it does not find that.
+CI does not run it: it has neither the patched nextpnr nor the database.
+
+`xo2 trial` checks what is under "What was found" of the registers, the block RAM, the generator and the pulse train; the simulation knows no delays.
+
+`xo2 run` does the steps of its command line with any configuration that has the chip select on `PB4C`, Hantek's too:
+
+    $ xo2 run trial2.config --db prjtrellis-db a80311223344 a003a0+4 'PL3A?'
+    a80311223344: ff ff ff ff ff ff |
+    a003a0+4: ff ff ff | 11 22 33 44
+    PL3A? 1
+
+The bytes before the `|` came back with those that were sent, the ones after it were read; `xo2 --help` has the other steps.
 
 ## What was found
 

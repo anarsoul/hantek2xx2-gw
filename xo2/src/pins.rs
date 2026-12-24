@@ -10,7 +10,7 @@ pub(crate) const ADC: [&str; 16] = [
     "PT12B", "PT12C", "PT12D", "PT15A", "PT15B",
 ];
 /// The pads of the DAC, from bit 0.
-const DAC: [&str; 12] = [
+pub(crate) const DAC: [&str; 12] = [
     "PB11C", "PB11D", "PB11A", "PB11B", "PB15A", "PB15B", "PB18A", "PB18B", "PB18C", "PR10D",
     "PR10C", "PR9D",
 ];
