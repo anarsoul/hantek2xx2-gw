@@ -1028,7 +1028,7 @@ impl Sim {
         let copy = self.create(Wire::Global(format!("{pad}_LATE")), self.net.get(from));
         self.net.readers.push(Vec::new());
         let mut count = 0;
-        let mut swap = |level: &mut Level| match level {
+        let swap = |level: &mut Level| match level {
             Level::Is(s) | Level::Not(s) if *s == from => {
                 *s = copy;
                 true
@@ -1040,7 +1040,7 @@ impl Sim {
                 if let Action::Ff { q, ce, reset, .. } = action
                     && late.contains(q)
                 {
-                    let swapped = swap(ce) | reset.as_mut().is_some_and(&mut swap);
+                    let swapped = swap(ce) | reset.as_mut().is_some_and(swap);
                     count += usize::from(swapped);
                 }
             }
