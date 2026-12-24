@@ -76,14 +76,66 @@ From FPGA-TN-02155-5.1, section 9.4 and figure 9.3, "MachXO2 Slave SPI/I2C SRAM 
 The flash is not written: Hantek's design is loaded again when the power was off, after a refresh, or with PROGRAMN low.
 The port stays on after the load only if the design that was loaded has `SLAVE_SPI_PORT` `ENABLE`.
 
+What speaks for it:
+
+- Revision 5.1 of the guide (October 2026) says of the slave SPI port that it "is also capable of directly accessing the configuration SRAM" (section 6.4), as a correction of its older text;
+  table 5.1 has "Yes" for the SPI port, for writing and for reading the SRAM.
+  Up to revision 4.6 at least, section 6.4 said "not capable", while the table had "Yes" for writing.
+- The guide of the MachXO3 (FPGA-TN-02055, revision 2.9) has the same flow, has `7a` in its list of commands as "Configure SRAM", and made the same correction in 2021.
+  Lattice's answer 3916 says that a MachXO3 can be configured over the slave SPI port by a processor with another design in its NVCM.
+- The help of Diamond 3.14 lists "Slave SPI Fast Configuration" and "Slave SPI Background SEI Fast Program" for the MachXO2 (table 62), and the MachXO2 among the devices of SSPIEmbedded (table 30).
+  **[G]** from the names: these write the SRAM.
+- The driver of Linux for the ECP5, `drivers/fpga/lattice-sysconfig.c`, loads the SRAM over the slave SPI port with the same commands.
+  It sends `46 00 00 00` before `7a`, waits 4 to 8 ms after `79`, and polls busy after the erase. openFPGALoader sends `46` before `7a` too, over JTAG.
+
 What speaks against relying on it:
 
-- The guide has this flow since its revision 4.3 of November 2021, and only as the figure.
-  Its older text (TN1204, 2017) and Lattice's answer 1422 say that the slave SPI port cannot write the SRAM, and the list of commands of the guide still has no `7a`.
+- No report was found of anyone who did it on a MachXO2 over SPI, and no open program that does.
+  The driver of Linux for the MachXO2, `machxo2-spi.c`, erases and writes the flash: not one to copy from.
+- Lattice's answer 1422 still says that the slave SPI port cannot write the SRAM, and the list of commands of the guide has no `7a`: it is in the figure only.
   The guide does not say whether it depends on the revision of the chip.
-- No open program was found that does it over SPI. openFPGALoader sends the same commands over JTAG.
+- The bytes that Lattice's own tool sends were not seen.
+  The source of SSPIEmbedded, of which there are copies on GitHub, is an interpreter; the commands for a chip are in the `.sea` file that Diamond makes.
 - The erase of the SRAM is `0e 01`.
   The same command with `04` erases the configuration flash, with `08` the UFM, where the calibration is, and with `02` the feature row.
   `c6 08` in place of `c6 00` opens the flash for what follows.
   See "Not erasing the FPGA" in `docs/fpga.md`: no program in this repository has an erase, and this would be the first.
-- What a load that is cut short does is not written anywhere; the pins stay tri-stated then, and the power off and on brings Hantek's design back.
+- The guide contradicts itself on the length of `c6`: note 1 of table 9.3 says not to send the last operand byte over SPI, `c6 00 00`, and note 2 of figure 9.3 says four bytes for SPI, `c6 00 00 00`.
+  The driver of Linux sends four, as the stock firmware does with `74 08 00 00`.
+- What a load that is cut short does is not written anywhere.
+  By the flow the pins stay tri-stated then, and the power off and on should bring Hantek's design back.
+
+## Trying it on another board
+
+Not done.
+To be done before anything of this is sent to a scope, on a board with nothing on it to lose.
+
+The TinyFPGA AX2 has the same LCMXO2-1200HC (in the QFN32) with the port on its pins, by its schematic (<https://github.com/tinyfpga/TinyFPGA-A-Series>).
+Whether it is still sold was not looked at.
+
+| Signal | Pad | Pin of the board |
+|---|---|---|
+| SN | PB20C | 3 |
+| SI | PB20D | 4 |
+| DONE | PT17D | 7 |
+| PROGRAMN | PT15D | 8 |
+| CCLK | PB6C | 19 |
+| SO | PB6D | 20 |
+
+It also needs an SPI master at 3.3 V, and a JTAG adapter to prepare the board and to repair it.
+Two designs that can be told apart from outside, A and B, both with `SLAVE_SPI_PORT` `ENABLE`.
+
+1. Over JTAG: write A to the flash, as Hantek's design is in the scope, and a pattern to the UFM.
+   Read both back and keep the copies.
+2. Over SPI: read the IDCODE with `e0 00 00 00`; the 2C72 gave `012ba043`.
+3. Load B with the steps of "Loading it without writing the flash".
+   Try `c6` with three bytes and with four.
+   If DONE stays 0, try again with `46 00 00 00` before `7a`, and write down which of the two works.
+4. Check that B runs, that the port still answers, and that the flash and the UFM are as in the copies.
+5. Turn the power off and on: A has to run again.
+   Load B again and send `79 00 00`: the same.
+6. Cut a load short, at several places: after the erase, in the middle of the `.bit` file, and with a wrong byte in it.
+   After each, see what the status says, whether the port answers, whether `79 00 00` brings A back, and whether the power off and on does.
+7. Compare the flash and the UFM with the copies once more.
+
+Step 6 matters most for a scope: the guide does not say what happens there.
