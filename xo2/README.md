@@ -1,0 +1,41 @@
+# xo2
+
+    cargo run --release -- trace fpga.config --db prjtrellis-db
+
+`--help` lists the commands and the steps of `run`.
+
+`xo2` reads a decoded configuration of the MachXO2-1200, the `.config` text of `tools/xo2unpack.py`, with the database of prjtrellis, and is how "The pins of the FPGA" and "The clocks of the FPGA" in `docs/fpga.md` were found out.
+Hantek's configuration is not in the repository: the program takes the file of the user.
+It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which is written by hand from the documents.
+
+- `design.rs`: the tiles of the configuration and their nets.
+  A wire is a row, a column and a name;
+  `wire` gives the wire that a tile means by a name of the database, with the four things that prjtrellis leaves out:
+  the span wires that turn back at the edge of the chip, the secondary nets, the primary clocks and the input of a pad by way of its register block, which the designs of nextpnr use.
+  `Design::source` goes from a wire back to the one that nothing drives, `Design::routed` tells whether a set bit is on that way, `Design::pads` lists the pads with a type.
+- `sim.rs`: the netlist of a design and its run.
+  The cells of logic (LUT, carry chain, the read of the RAM of a tile, the muxes of a slice) are put in an order in which each one comes after those that feed it.
+  A change of a signal marks the cells that read it, and only those are worked out again.
+  What has a clock (flip-flops, the write of a RAM, the ports of a block RAM, the Wishbone port of the EFB) is kept by the edge of its clock:
+  all of an edge take their inputs first, then change what they drive.
+  A step is 2 ns, half a period of the fastest clock of the PLL; which output of the PLL a primary clock is, `Design::source` tells.
+  `Sim::spi`, `Sim::write` and `Sim::read` are the processor's side, a byte at a time through the EFB; `Sim::frame` writes down chosen pads at every change.
+  The top of the file lists what is modelled and from where.
+- `blocks.rs`: the SPI slave of the EFB behind its Wishbone port, and the block RAM with its widths.
+- `pins.rs`: `trace`, what each pad is routed to, and `run`, the writes of the registers and the captures behind the table of the pins.
+- `cdc.rs`: what crosses between the clocks.
+  `Cdc::new` takes the netlist of a `Sim`: everything with a clock is a sink, and each of its inputs is followed back through the cells of logic to its leaves, the outputs of other things with a clock and the pads.
+  A leaf whose clock is not that of the sink crosses, and `Cdc::taken` says how:
+  by a synchronizer (alone on the D of a flip-flop whose output goes to flip-flops of the same clock without logic), alone on a D, or otherwise.
+  A flip-flop without a clock, or with nothing on its output, is left out.
+  `Cdc::watch` runs the design as the processor does and notes when each flip-flop changes, which names the registers in what `Cdc::print` and `Cdc::about` print.
+  `select` is the experiment with the chip select: `Sim::copy` gives chosen flip-flops a copy of a pad, which `transfer` moves a clock after the pad on one edge.
+  `divider` shows which register of the EFB the command `c8` writes.
+  It knows no delays.
+- `run.rs`: `run`, the steps of the command line (transfers, levels of pads, waits) with any configuration that has the chip select on `PB4C`.
+- `trial.rs`: `check`, whether the configuration made of `gateware/trial.v` does what it should.
+  Its parts run on threads, each with a `Sim` of its own; `gateware/test.sh` builds the trial and calls it.
+- `main.rs`: the command line, `xo2 trace`, `xo2 sim`, `xo2 cdc`, `xo2 select`, `xo2 run` and `xo2 trial`.
+
+The first version was in Python (`tools/xo2trace.py`, `tools/xo2sim.py`).
+For the configuration of the 2C72 this one prints the same as those, in 1.8 s where they took 299 s.

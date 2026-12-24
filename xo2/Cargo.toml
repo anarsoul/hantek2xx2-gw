@@ -1,7 +1,6 @@
 # Reads a decoded configuration of the MachXO2-1200 of the scope and runs
-# it on the computer. A crate of its own: the firmware at the top of the
-# repository is built for the scope, this for the computer. See "The pins
-# of the FPGA" in docs/fpga.md and the "xo2" part of ARCHITECTURE.md.
+# it on the computer. See README.md, and "The pins of the FPGA" in
+# docs/fpga.md of hantek2xx2-fw.
 [package]
 name = "xo2"
 version = "0.1.0"

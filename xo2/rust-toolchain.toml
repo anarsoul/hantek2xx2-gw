@@ -1,5 +1,3 @@
-# The one at the top of the repository adds the target of the scope,
-# which the flasher does not need.
 [toolchain]
 channel = "stable"
 components = ["clippy", "rustfmt"]
