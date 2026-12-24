@@ -25,44 +25,68 @@ module top(input clk25, input cs, input [7:0] adc, output reg [11:0] dac, output
     .WBACKO(ack), .SPISCSN(cs));
 
   // The chip select through a synchronizer: what Hantek's design leaves out.
-  reg [1:0] css = 2'b11; always @(posedge clk) css <= {css[0], cs};
-  wire idle = css[1];
+  // A frame begins where it goes low. The end of a frame resets nothing: the last byte of a write
+  // is still on its way through the EFB then.
+  reg [2:0] css = 3'b111; always @(posedge clk) css <= {css[1:0], cs};
+  wire begins = css[2] && !css[1];
 
-  localparam INIT = 0, POLL = 1, RX = 2, TX = 3;
-  reg [1:0] state = INIT; reg gap = 0;
-  reg [10:0] n = 0; reg [7:0] cmd = 0, register = 0;
-  reg [7:0] regs [0:127];          // 32 registers of 4 bytes
-  reg [7:0] reply;
-  wire [6:0] at = {register[4:0], n[1:0] - 2'd2};
-  always @(posedge clk) reply <= register == 5 ? (n[2:0] == 2 ? 8'h01 : 8'h00) : regs[at];
-  reg [7:0] rx = 0; reg got = 0;
+  // The registers, 32 of 4 bytes, with the framing of Hantek's:
+  //   write: a8, register, 1 to 4 bytes; read: a0, register, a byte that is ignored, then the bytes.
+  // The EFB sends what is written to SPITXDR after byte k with byte k + 2, so the first byte of the
+  // answer is written after the register, byte 1, and byte k is followed by byte k - 1 of the answer.
+  // Each step below is a clock, with little logic between two flip-flops: the speed grade is -4.
+  localparam INIT = 0, POLL = 1, RX = 2, TAKE = 3, ADDRESS = 4, LOOK = 5, TX = 6;
+  reg [2:0] state = INIT; reg gap = 0;
+  reg [3:0] n = 0;                 // the bytes of the frame so far, 15 for more
+  reg [7:0] rx = 0, register = 0;
+  reg writes = 0, reads = 0;       // the command of the frame
+  reg [7:0] regs [0:127];
+  reg [6:0] at = 0; reg put = 0;
+  reg known = 0, version = 0;      // a register below 20; the byte of register 05 that is 01
+  reg [7:0] reply = 0;
+  wire [1:0] place = n[1:0] - 2'd2;
+  always @(posedge clk) if (put) regs[at] <= rx;
   always @(posedge clk) begin
-    got <= 0;
-    if (gap) gap <= 0;
-    else if (!cyc) begin
-      cyc <= 1;
-      case (state)
-        INIT: begin we <= 1; adr <= 8'h55; dout <= 8'h80; end
-        POLL: begin we <= 0; adr <= 8'h5a; end
-        RX:   begin we <= 0; adr <= 8'h5b; end
-        TX:   begin we <= 1; adr <= 8'h59; dout <= (cmd == 8'ha0 && n >= 3) ? reply : 8'hff; end
-      endcase
-    end else if (ack) begin
-      cyc <= 0; gap <= 1;
-      case (state)
-        INIT: state <= POLL;
-        POLL: if (din[3]) state <= RX;
-        RX:   begin rx <= din; got <= 1; state <= TX; end
-        TX:   state <= POLL;
-      endcase
-    end
-    if (got) begin
-      if (n == 0) cmd <= rx;
-      if (n == 1) register <= rx;
-      if (cmd == 8'ha8 && n >= 2 && n < 6) regs[at] <= rx;
-      n <= n + 1;
-    end
-    if (idle) begin n <= 0; cmd <= 0; end
+    gap <= 0; put <= 0;
+    case (state)
+      TAKE: begin                  // n: the number of this byte
+        if (n == 0) begin writes <= rx == 8'ha8; reads <= rx == 8'ha0; end
+        if (n == 1) begin register <= rx; known <= rx[7:5] == 0; end
+        at <= {register[4:0], place};
+        put <= writes && known && n >= 2 && n < 6;
+        if (n != 15) n <= n + 1;
+        state <= ADDRESS;
+      end
+      ADDRESS: begin               // n: one more
+        if (!put) at <= {register[4:0], place};
+        version <= register == 5 && n == 2;
+        state <= LOOK;
+      end
+      LOOK: begin
+        reply <= register == 5 ? {7'd0, version} : known ? regs[at] : 8'h00;
+        state <= TX;
+      end
+      default: if (!cyc) begin
+        if (!gap) begin
+          cyc <= 1;
+          we <= state == INIT || state == TX;
+          case (state)
+            INIT: begin adr <= 8'h55; dout <= 8'h80; end
+            POLL: adr <= 8'h5a;
+            RX:   adr <= 8'h5b;
+            default: begin adr <= 8'h59; dout <= reads && n >= 2 ? reply : 8'hff; end
+          endcase
+        end
+      end else if (ack) begin
+        cyc <= 0; gap <= 1;
+        case (state)
+          POLL: if (din[3]) state <= RX;
+          RX:   begin rx <= din; state <= TAKE; end
+          default: state <= POLL;
+        endcase
+      end
+    endcase
+    if (begins) begin n <= 0; writes <= 0; reads <= 0; end
   end
 
   // A capture memory written at 125 MHz and read at 62.5 MHz, and a generator at 250 MHz.

@@ -193,7 +193,12 @@ impl<'a> Cdc<'a> {
                             pins,
                         });
                     }
-                    Action::Ram { mem, address, data } => {
+                    Action::Ram {
+                        mem,
+                        write,
+                        address,
+                        data,
+                    } => {
                         origin.insert(Leaf::Mem(*mem), Origin::Clocked(*edge));
                         sinks.push(Sink {
                             edge: *edge,
@@ -202,7 +207,11 @@ impl<'a> Cdc<'a> {
                                 .cloned()
                                 .unwrap_or_else(|| format!("RAM {mem}")),
                             q: None,
-                            pins: vec![("address", address.to_vec()), ("data", data.to_vec())],
+                            pins: vec![
+                                ("write enable", level(write)),
+                                ("address", address.to_vec()),
+                                ("data", data.to_vec()),
+                            ],
                         });
                     }
                     Action::Ebr {

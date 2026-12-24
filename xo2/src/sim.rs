@@ -19,9 +19,10 @@
 //!   carries.
 //! - The RAM of a tile, not as prjtrellis has it for the ECP5: data bits 0
 //!   to 3 are the inputs A, B, C, D of the second LUT of slice C, the address
-//!   those of its first LUT, and it is written on every clock. The
-//!   configuration chains such RAMs output 0..3 to input A..D, which fits
-//!   nothing else.
+//!   those of its first LUT. Hantek's configuration chains such RAMs output
+//!   0..3 to input A..D, which fits nothing else. The write enable is the
+//!   wire LSR2, inverted unless WREMUX is `WRE`: Hantek's RAMs have nothing
+//!   routed to it and WREMUX `INV`, and are written on every clock.
 //! - The block RAM as two ports with their own width, the output registered.
 //!   A port is on while its chip selects are as the word CSDECODE has them;
 //!   write enable (of port A) and clock enable not routed are on, reset is
@@ -153,6 +154,7 @@ pub(crate) enum Action {
     /// The write of the RAM of a tile.
     Ram {
         mem: usize,
+        write: Level,
         address: [Sig; 4],
         data: [Sig; 4],
     },
@@ -445,7 +447,22 @@ impl Sim {
             self.mem.push([0; 16]);
             let data = PINS.map(|p| self.inp(d, at, format!("{p}5_SLICE")));
             let address = PINS.map(|p| self.inp(d, at, format!("{p}4_SLICE")));
-            self.clocked(d, Some(t), at, 2, None, Action::Ram { mem, address, data });
+            let enable = self.inp(d, at, "LSR2_SLICE");
+            let write = match (
+                d.is(t, "LSR2.LSRONMUX", "0"),
+                d.is(t, "SLICEA.WREMUX", "WRE"),
+            ) {
+                (true, plain) => Level::Fixed(!plain),
+                (false, true) => Level::Is(enable),
+                (false, false) => Level::Not(enable),
+            };
+            let action = Action::Ram {
+                mem,
+                write,
+                address,
+                data,
+            };
+            self.clocked(d, Some(t), at, 2, None, action);
         }
         for (i, s) in SLICES.into_iter().enumerate() {
             let mode = d.setting(t, &format!("SLICE{s}.MODE"));
@@ -889,8 +906,14 @@ impl Sim {
                         u64::from(net.get(if net.level(*ce) { *data } else { *q }))
                     }
                 }
-                Action::Ram { address, data, .. } => {
-                    (net.index(address) | net.index(data) << 4) as u64
+                Action::Ram {
+                    write,
+                    address,
+                    data,
+                    ..
+                } => {
+                    let write = usize::from(net.level(*write));
+                    (net.index(address) | net.index(data) << 4 | write << 8) as u64
                 }
                 Action::Ebr {
                     on,
@@ -918,8 +941,8 @@ impl Sim {
             match action {
                 Action::Ff { q, .. } => net.set(*q, taken as u8),
                 Action::Ram { mem, .. } => {
-                    let (address, data) = ((taken & 15) as usize, (taken >> 4) as u8);
-                    if self.mem[*mem][address] != data {
+                    let (address, data) = ((taken & 15) as usize, (taken >> 4 & 15) as u8);
+                    if taken >> 8 != 0 && self.mem[*mem][address] != data {
                         self.mem[*mem][address] = data;
                         for &c in &self.mem_readers[*mem] {
                             net.dirty[(c / 64) as usize] |= 1 << (c % 64);

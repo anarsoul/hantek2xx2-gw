@@ -54,11 +54,21 @@ and `xo2::sim::Sim` on `trial2.config`.
   The trial names the pins of the TQFP100; the configuration is the same for the three, as it has pads and not pins.
   The chip of a 2C72 is marked `LCMXO2-1200HC-4TG100C`, the TQFP100 (`docs/jtag.md`).
 - **250 MHz is not given.**
-  At the speed grade `-4` the trial reaches 173 MHz on the clock of the generator, with an adder of 32 bits that takes a number from another clock.
+  At the speed grade `-4` the trial reaches 168 to 183 MHz on the clock of the generator, by the seed, with an adder of 32 bits that takes a number from another clock.
   Hantek's design has 184 flip-flops on that clock.
   The chip of a 2C72 is of that grade, by its marking.
-- **The registers of the trial read as zero** in `xo2/`, with a RAM and with flip-flops: a fault of `trial.v` that was not looked for.
-  Its chip select goes through a synchronizer, which Hantek's leaves out ("The clocks of the FPGA" in `docs/fpga.md`).
+- **The registers of the trial work** in `xo2/`: 31 read back what was written and register 05 the version, with six values of `--seed`, also after writes of 1 to 3 bytes.
+  They read as zero at first, by two faults of `xo2/`, and `trial.v` had one of its own:
+  - nextpnr takes every input to the logic by way of the register block of its pad (`INDDx`), as the database of prjtrellis has one bit for `JQn` from `JDIx` and for `JDIx` from `INDDx`.
+    Hantek's configuration has that bit on no pad, and `xo2/` did not know the way:
+    all inputs of the trial read 0, the chip select among them, and no frame ended.
+    That `INDDx` follows the pad is taken from the names **[G]**, and whether the way adds a delay was not looked at.
+  - `xo2/` wrote the RAM of a tile on every clock, as Hantek's design does, and did not look at the write enable.
+  - `trial.v` answered a byte late.
+- **The clock of the registers has a margin.**
+  With a step of the frame on each clock it reaches 101 to 124 MHz at the grade `-4`, for 62.5 MHz; before that it was 78 MHz.
+- **The chip select goes through a synchronizer**, which Hantek's design leaves out ("The clocks of the FPGA" in `docs/fpga.md`).
+  A frame begins at its falling edge, and its rising edge resets nothing: the last byte of a write is still in the EFB then.
 
 ## Loading it without writing the flash
 

@@ -7,7 +7,7 @@
 //!
 //! A wire is (row, column, name), named where the database names it: the
 //! prefixes `N1_`, `E3_` and the like of a name are steps from the tile.
-//! Three things here are not in prjtrellis, whose routing graph leaves them
+//! Four things here are not in prjtrellis, whose routing graph leaves them
 //! out:
 //!
 //! - A span wire (`H02`, `H06`, `V02`, `V06`) that would leave the chip
@@ -19,6 +19,8 @@
 //!   and every one driven is used; without it 522 and 504 of 5393 are loose.
 //! - The eight secondary nets: `G_HSBX0n01` of a tile is taken to be
 //!   `G_VSRX0n00` of the centre. The database has only part of that path.
+//! - `INDDx` of a pad, its input by way of its register block: taken to be the
+//!   pad itself, see [`by_way_of_register`].
 //! - The primary clocks: `HPSX`, `VPRX`, `VPTX` and `HPBX` number n are one
 //!   net, fed by `G_VPRXCLKIn` of the centre.
 
@@ -590,6 +592,16 @@ impl Design {
     }
 }
 
+/// The wire `INDDx` beside the input `PADDIx` of the register block of a pad: `W1_INDDA_IOLOGIC`
+/// for `W1_PADDIA_IOLOGIC`.
+///
+/// The database has one bit for `JQn` from `JDIx` and for `JDIx` from `INDDx`. nextpnr sets it for
+/// every input that goes to the logic, Hantek's configuration for none, so the inputs of a design
+/// of nextpnr come by way of `INDDx`. The delay that the block can put there is not modelled.
+fn by_way_of_register(name: &str) -> Option<String> {
+    (name.contains("PADDI") && name.ends_with("IOLOGIC")).then(|| name.replace("PADDI", "INDD"))
+}
+
 /// The file `bits.db` of a tile type, or nothing for a type without one.
 fn tile_type(db: &Path, kind: &str) -> Result<TileType, String> {
     let mut out = TileType::default();
@@ -606,6 +618,9 @@ fn tile_type(db: &Path, kind: &str) -> Result<TileType, String> {
         };
         if first == ".fixed_conn" && t.len() > 2 {
             out.fixed.push((t[1].to_string(), t[2].to_string()));
+            if let Some(indd) = by_way_of_register(t[1]) {
+                out.fixed.push((indd, t[2].to_string()));
+            }
         } else if first == ".mux" && t.len() > 1 {
             mux = Some(t[1].to_string());
         } else if first == ".config" || first == ".config_enum" {
@@ -671,6 +686,20 @@ mod tests {
             wire((4, 5), "G_VPRXCLKI0"),
             Some(Wire::Global("VPRXCLKI0".to_string()))
         );
+    }
+
+    #[test]
+    fn inputs() {
+        assert_eq!(
+            by_way_of_register("W1_PADDIA_IOLOGIC").as_deref(),
+            Some("W1_INDDA_IOLOGIC")
+        );
+        assert_eq!(
+            by_way_of_register("PADDIC_BSIOLOGIC").as_deref(),
+            Some("INDDC_BSIOLOGIC")
+        );
+        assert_eq!(by_way_of_register("JPADDIC_PIO"), None);
+        assert_eq!(by_way_of_register("PADDOA_PIO"), None);
     }
 
     /// A span wire turns back at the edge under the name of the opposite direction.
