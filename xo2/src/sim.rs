@@ -28,7 +28,8 @@
 //!   write enable (of port A) and clock enable not routed are on, reset is
 //!   not modelled.
 //! - The EFB: its Wishbone port and its SPI slave by bytes, nothing else of
-//!   it.
+//!   it. The high bit of a byte to send is taken at the end of the byte
+//!   before, the others at its start, as a 2C72 did.
 //! - The PLL: its four outputs as clocks of 250, 125, 62.5 and 250 MHz with
 //!   edges together, and locked, whatever its dividers are set to. Which
 //!   primary clock is which output is followed back from the centre mux.
@@ -290,6 +291,9 @@ pub struct Sim {
     mem_readers: Vec<Vec<u32>>,
     pub(crate) blocks: Vec<Block>,
     pub efb: Efb,
+    /// The pauses after the bytes of a transfer, in steps, one after another and from the first again.
+    /// The processor makes some, longer ones when an interrupt comes. None at first.
+    pub pauses: Vec<u64>,
     pub(crate) efb_out: Vec<Sig>,
     pub(crate) efb_ack: Sig,
     /// An input pad: its signal.
@@ -326,6 +330,7 @@ impl Sim {
             mem_readers: Vec::new(),
             blocks: Vec::new(),
             efb: Efb::default(),
+            pauses: Vec::new(),
             efb_out: Vec::new(),
             efb_ack: 0,
             pads: HashMap::new(),
@@ -1189,12 +1194,19 @@ impl Sim {
         const BYTE_STEPS: u64 = 224;
         let mut back = Vec::new();
         self.set(SELECT, 0);
-        self.efb.selected = true;
+        self.efb.select();
         self.step(16);
-        for &b in data.iter().chain(std::iter::repeat_n(&0xff, read)) {
+        for (n, &b) in data
+            .iter()
+            .chain(std::iter::repeat_n(&0xff, read))
+            .enumerate()
+        {
             back.push(self.efb.start_byte());
             self.step(BYTE_STEPS);
             self.efb.end_byte(b);
+            if !self.pauses.is_empty() {
+                self.step(self.pauses[n % self.pauses.len()]);
+            }
         }
         self.step(64);
         self.efb.selected = false;

@@ -2,7 +2,7 @@
 
 What it takes to write a configuration for the FPGA of the scope in place of Hantek's.
 Started on 2026-12-23.
-Nothing here was loaded into a device yet, and no program in this repository writes the FPGA.
+`first.v` was loaded into the SRAM of a 2C72, by hantek2xx2-fw; the trial into none, and no program in this repository writes the FPGA.
 
 ## What is here
 
@@ -171,8 +171,22 @@ If the load fails, turn the scope off and on before anything else is tried.
 
 ## Loading it over the SPI port
 
-Not tried.
-From FPGA-TN-02155-5.1, section 9.4 and figure 9.3, "MachXO2 Slave SPI/I2C SRAM Configuration Flow", for the port of PB4:
+Done on a 2C72 on 2026-12-24, by hantek2xx2-fw with its feature `fpga-load`: "Loading the SRAM" in `docs/fpga.md` has the steps to try it.
+Its `build.rs` takes no bitstream with a command that is not one of those that `ecppack` writes for the SRAM.
+It sends four bytes of `c6`.
+The steps are those below, and the file has to be whole: without the texts before the preamble DONE stayed 0, with the error 5, "aborted".
+`46 00 00 00` before `7a` was not needed.
+
+The first `first.v` answered register 05 with `57 01 00 00 00 71 80 00` in place of `47 57 01 00 00 00 f1 00`.
+Each byte comes a byte early, with the high bit of the byte before.
+The processor pauses between two bytes, and `spi.v` wrote SPITXDR in that pause:
+the EFB takes it as the next byte starts, but for the high bit, which is out since the end of the byte before.
+Hantek's design writes SPITXDR only while TRDY is set, which is after the start of a byte **[C]**, and `spi.v` does so now.
+The model in `xo2/src/blocks.rs` had neither the pauses nor the high bit; with both it gives the bytes that the 2C72 gave.
+`xo2 trial` and `xo2 first` read registers with pauses of 10 ns to 1.8 us.
+The corrected `first.v` was loaded into the 2C72 too, and gave `47 57 01 00 00 00 f1 00`.
+
+The steps, from FPGA-TN-02155-5.1, section 9.4 and figure 9.3, "MachXO2 Slave SPI/I2C SRAM Configuration Flow", for the port of PB4:
 
 1. `79 00 00`, refresh; then nothing on the port for tREFRESH, 1.9 ms typical for the 1200.
 2. `c6 00 00`, offline mode with the SRAM as its target (`c6 08` is the flash).
@@ -200,7 +214,7 @@ What speaks for it:
 
 What speaks against relying on it:
 
-- No report was found of anyone who did it on a MachXO2 over SPI, and no open program that does.
+- No report was found of anyone else who did it on a MachXO2 over SPI, and no open program that does.
   The driver of Linux for the MachXO2, `machxo2-spi.c`, erases and writes the flash: not one to copy from.
 - Lattice's answer 1422 still says that the slave SPI port cannot write the SRAM, and the list of commands of the guide has no `7a`: it is in the figure only.
   The guide does not say whether it depends on the revision of the chip.
@@ -219,7 +233,7 @@ What speaks against relying on it:
 ## Trying it on another board
 
 Not done.
-To be done before a scope is loaded over the SPI port, on a board with nothing on it to lose.
+The scope is tried first, decided on 2026-12-24; this is for finding out what a scope should not be used for, as step 6, on a board with nothing on it to lose.
 
 The TinyFPGA AX2 has the same LCMXO2-1200HC (in the QFN32) with the port on its pins, by its schematic (<https://github.com/tinyfpga/TinyFPGA-A-Series>).
 Whether it is still sold was not looked at.

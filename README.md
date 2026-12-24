@@ -4,7 +4,7 @@ Towards an open gateware for the FPGA of the Hantek 2C42, 2C72, 2D42 and 2D72 ha
 The open firmware for the processor of these scopes is [hantek2xx2-fw](https://github.com/anarsoul/hantek2xx2-fw), where this was started.
 
 There is no gateware for the scope here yet, only a trial that shows what the open tools can do, and a first design to load into a scope, which keeps the board quiet and does nothing else.
-Nothing here was loaded into a device, and no program here writes to one.
+`gateware/first.v` was loaded into the SRAM of a 2C72, by the firmware; no program here writes to a device.
 
 - [gateware/](gateware/README.md): the two designs, how they are built with yosys, nextpnr and prjtrellis, how one is loaded without writing the flash, and what was found.
 - [xo2/](xo2/README.md): a program that reads a decoded configuration of the FPGA, follows its routing and runs its logic on the computer.

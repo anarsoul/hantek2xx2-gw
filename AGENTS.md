@@ -36,7 +36,7 @@ Putting one back on an erased FPGA was never tried: treat an erase as the end of
   - Only the user loads a scope, or says so for that one load.
 - `0e 01` erases the SRAM, `0e 04` the configuration flash, `0e 08` the UFM with the calibration of the factory, and `0e 02` the feature row:
   they differ in a bit.
-  What was found about loading the SRAM is in `gateware/README.md`; over SPI it is to be tried on another board first.
+  What was found about loading the SRAM is in `gateware/README.md`; over SPI the firmware does it with its feature `fpga-load`.
 - Keep `SLAVE_SPI_PORT` `ENABLE` in every design: without it the port does not answer after the design is loaded.
 - **The registers `70` to `75` of the EFB are its port to the same flash [G]**, by Lattice's map, and a design reaches them over Wishbone, without PB4.
   Give the Wishbone master of a gateware its addresses as constants, those of the SPI slave (`54` to `5d`) and of what else it needs, and never an address that comes over the SPI.

@@ -7,7 +7,7 @@
 use crate::design::Design;
 use crate::run::start;
 use crate::sim::{STEP_NS, Sim};
-use crate::trial::{Faults, Part, addresses, run_parts, same};
+use crate::trial::{Faults, Part, addresses, paused, port_stays, run_parts, same};
 
 /// Select, clock and data of each input stage.
 const STAGES: [[&str; 3]; 2] = [["PL4A", "PL4B", "PL3D"], ["PR5C", "PR5B", "PR5D"]];
@@ -160,6 +160,17 @@ fn registers(sim: &mut Sim) -> Faults {
     faults
 }
 
+/// The version between two other registers, twice.
+fn version(sim: &mut Sim) -> Faults {
+    let mut faults = Faults::new();
+    for register in [4, 5, 5, 6] {
+        let want = if register == 5 { VERSION } else { [0; 8] };
+        let what = format!("register {register:02x}");
+        same(&mut faults, &what, &sim.read(register, 8), &want);
+    }
+    faults
+}
+
 /// The pads that the design drives: those above and no others.
 fn driven(sim: &Sim) -> Result<(), String> {
     let mut want: Vec<&str> = STAGES.into_iter().flatten().collect();
@@ -186,9 +197,14 @@ pub fn check(d: &Design) -> Result<(), String> {
             Box::new(|d| Ok(registers(&mut start(d)?))),
         ),
         (
+            "pauses between bytes".to_string(),
+            Box::new(|d| paused(d, version)),
+        ),
+        (
             "offsets".to_string(),
             Box::new(|d| Ok(offsets(&mut start(d)?))),
         ),
+        ("configuration port".to_string(), Box::new(port_stays)),
         ("pads that stay low".to_string(), Box::new(quiet)),
     ];
     for (n, pads) in STAGES.iter().enumerate() {

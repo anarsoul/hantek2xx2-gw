@@ -47,6 +47,7 @@ Follows and runs a decoded configuration of the MachXO2-1200 of the scope.
                 PR2A=1     Put a level on an input pad.
                 PL3A,PL3B? Print the levels of output pads: 0, 1 or z.
                 wait=10us  Wait, in ns, us or ms, up to 10ms.
+                pause=1us  Pause after each byte of the transfers that follow.
 
   CONFIG        The output of tools/xo2unpack.py.
   --db DB       The database of prjtrellis (prjtrellis-db, or database/ of

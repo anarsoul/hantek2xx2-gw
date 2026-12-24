@@ -64,6 +64,63 @@ pub(crate) fn addresses(sim: &Sim) -> Faults {
         .collect()
 }
 
+/// Whether the configuration port stays on after the design is loaded: without it only the power or
+/// JTAG gets another one in.
+pub(crate) fn port_stays(d: &Design) -> Result<Faults, String> {
+    const SETTING: &str = "SYSCONFIG.SLAVE_SPI_PORT";
+    let mut set = d.tiles.values().filter_map(|t| t.enums.get(SETTING));
+    Ok(if set.any(|value| value == "ENABLE") {
+        Faults::new()
+    } else {
+        vec!["SLAVE_SPI_PORT is not ENABLE: see the .lpf".to_string()]
+    })
+}
+
+/// Pauses after the bytes of a transfer, in steps of 2 ns: from less than a clock of the design to
+/// longer than a byte, and a mix, as interrupts make it.
+const PAUSES: [&[u64]; 5] = [&[5], &[60], &[150], &[700], &[0, 40, 0, 900, 110, 0, 5]];
+
+/// The check `part` with each of `PAUSES`: what is read may not depend on them.
+pub(crate) fn paused(d: &Design, part: fn(&mut Sim) -> Faults) -> Result<Faults, String> {
+    let mut faults = Faults::new();
+    for pauses in PAUSES {
+        let mut sim = start(d)?;
+        sim.pauses = pauses.to_vec();
+        let found = part(&mut sim);
+        faults.extend(found.iter().map(|f| format!("pauses {pauses:?}: {f}")));
+    }
+    Ok(faults)
+}
+
+/// A few registers with bits that differ from byte to byte, all written before one is read.
+fn few(sim: &mut Sim) -> Faults {
+    let mut faults = Faults::new();
+    same(
+        &mut faults,
+        "the version",
+        &sim.read(VERSION, 4),
+        &[1, 0, 0, 0],
+    );
+    let list = [
+        (0x00, 0x80ff_7f00),
+        (0x03, 0x00f1_0157),
+        (0x1f, 0xa55a_c33c),
+    ];
+    for (r, value) in list {
+        sim.write(r, value, 4);
+    }
+    for (r, value) in list {
+        let what = format!("register {r:02x}");
+        same(
+            &mut faults,
+            &what,
+            &sim.read(r, 4),
+            &u32::to_le_bytes(value),
+        );
+    }
+    faults
+}
+
 /// The registers: written and read, short and long writes, frames that are not for them.
 fn registers(sim: &mut Sim) -> Faults {
     let mut faults = Faults::new();
@@ -265,6 +322,11 @@ fn parts() -> Vec<(String, Part)> {
             "registers".to_string(),
             Box::new(|d| Ok(registers(&mut start(d)?))),
         ),
+        (
+            "pauses between bytes".to_string(),
+            Box::new(|d| paused(d, few)),
+        ),
+        ("configuration port".to_string(), Box::new(port_stays)),
         (
             "block RAM".to_string(),
             Box::new(|d| Ok(memory(&mut start(d)?))),

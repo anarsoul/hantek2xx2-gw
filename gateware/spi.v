@@ -14,8 +14,11 @@ endmodule
 
 // The framing:
 //   write: a8, register, 1 to 4 bytes; read: a0, register, a byte that is ignored, then the bytes.
-// The EFB sends what is written to SPITXDR after byte k with byte k + 2, so the first byte of the
-// answer is written after the register, byte 1, and byte k is followed by byte k - 1 of the answer.
+// The EFB takes SPITXDR as a byte starts, but for the high bit, which is out since the byte before,
+// and sets TRDY then. So SPITXDR is written only while TRDY is set, in byte k for byte k + 1, and is
+// full from then to the start of that byte: with a write in the pause between two bytes a 2C72 got
+// each byte early and with a wrong high bit. RRDY comes first: byte k - 1 is known when byte k + 1 is
+// written, so the register, byte 1, is in time for the first byte of the answer, byte 3.
 // Each step below is a clock, with little logic between two flip-flops: the speed grade is -4.
 module spi_registers(input clk, input cs,
   output reg [3:0] n,              // the bytes of the frame so far, 15 for more
@@ -65,7 +68,7 @@ module spi_registers(input clk, input cs,
       end
       LOOK: begin
         reply <= answer;
-        state <= TX;
+        state <= POLL;
       end
       default: if (!cyc) begin
         if (!gap) begin
@@ -81,7 +84,7 @@ module spi_registers(input clk, input cs,
       end else if (ack) begin
         cyc <= 0; gap <= 1;
         case (state)
-          POLL: if (din[3]) state <= RX;
+          POLL: if (din[3]) state <= RX; else if (din[4]) state <= TX;
           RX:   begin rx <= din; state <= TAKE; end
           default: state <= POLL;
         endcase

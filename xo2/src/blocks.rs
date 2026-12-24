@@ -13,6 +13,8 @@ pub struct Efb {
     rrdy: bool,
     trdy: bool,
     roe: bool,
+    /// The high bit of the next byte, on MISO since the end of the one before.
+    high: u8,
     /// The chip select of the SPI slave is low.
     pub selected: bool,
     /// The acknowledge and the data of the Wishbone port.
@@ -35,6 +37,7 @@ impl Default for Efb {
             rrdy: false,
             trdy: true,
             roe: false,
+            high: 0x80,
             selected: false,
             ack: false,
             dat: 0,
@@ -78,15 +81,28 @@ impl Efb {
         self.used[usize::from(adr)]
     }
 
-    /// The byte the slave sends next: the one written to SPITXDR, taken as the byte starts.
+    /// The byte the slave sends next: the one written to SPITXDR, taken as the byte starts, but for
+    /// its high bit. So a byte written in the pause between two bytes goes out early, with a wrong
+    /// high bit, as a 2C72 did with the first `gateware/first.v`. One written while TRDY is set,
+    /// after the start of a byte, goes out with the next.
     pub fn start_byte(&mut self) -> u8 {
-        let out = if self.tx_full { self.txdr } else { 0xff };
+        let out = if self.tx_full {
+            self.high | self.txdr & 0x7f
+        } else {
+            0xff
+        };
         (self.tx_full, self.trdy) = (false, true);
         out
     }
 
+    /// The chip select goes low.
+    pub fn select(&mut self) {
+        (self.selected, self.high) = (true, self.txdr & 0x80);
+    }
+
     /// The byte that the slave got.
     pub fn end_byte(&mut self, value: u8) {
+        self.high = self.txdr & 0x80;
         self.roe = self.rrdy;
         (self.rxdr, self.rrdy) = (value, true);
     }
@@ -165,6 +181,7 @@ mod tests {
     fn spi() {
         let mut efb = Efb::default();
         assert_eq!(efb.start_byte(), 0xff);
+        efb.high = 0;
         efb.wishbone(true, true, true, SPITXDR, 0x13);
         assert!(efb.ack);
         efb.wishbone(true, true, true, SPITXDR, 0x14);
@@ -173,7 +190,7 @@ mod tests {
         assert_eq!(efb.dat, 0);
         assert_eq!(efb.start_byte(), 0x13);
         assert_eq!(efb.start_byte(), 0xff);
-        efb.selected = true;
+        efb.select();
         efb.end_byte(0xa8);
         efb.wishbone(false, false, false, 0, 0);
         efb.wishbone(true, true, false, SPISR, 0);
@@ -184,5 +201,26 @@ mod tests {
         efb.wishbone(false, false, false, 0, 0);
         efb.wishbone(true, true, false, SPISR, 0);
         assert_eq!(efb.dat, 0x90);
+    }
+
+    /// What a 2C72 answered to a gateware that writes in the pause after a byte.
+    #[test]
+    fn early() {
+        let mut efb = Efb::default();
+        let write = |efb: &mut Efb, value| {
+            efb.wishbone(true, true, true, SPITXDR, value);
+            efb.wishbone(false, false, false, 0, 0);
+        };
+        write(&mut efb, 0xf1);
+        efb.end_byte(0);
+        write(&mut efb, 0x00);
+        assert_eq!(efb.start_byte(), 0x80);
+        efb.end_byte(0);
+        write(&mut efb, 0xf1);
+        assert_eq!(efb.start_byte(), 0x71);
+        // After the start of a byte it is for the next one.
+        write(&mut efb, 0xa5);
+        efb.end_byte(0);
+        assert_eq!(efb.start_byte(), 0xa5);
     }
 }

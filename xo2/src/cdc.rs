@@ -700,7 +700,7 @@ fn transfer(sim: &mut Sim, copy: Sig, late: Late, data: &[u8], read: usize) -> V
         sim.step(PERIOD);
     }
     sim.force(copy, 0);
-    sim.efb.selected = true;
+    sim.efb.select();
     sim.step(16);
     for &b in data.iter().chain(std::iter::repeat_n(&0xff, read)) {
         back.push(sim.efb.start_byte());
@@ -745,7 +745,7 @@ pub fn divider(d: &Design) -> Result<(), String> {
     for (register, value) in [(0x07, 0x04), (0x71, 0xa5)] {
         let mut sim = pins::start(d, 0x80)?;
         sim.set(SELECT, 0);
-        sim.efb.selected = true;
+        sim.efb.select();
         sim.step(16);
         for b in [0xc8, register, value] {
             sim.efb.start_byte();

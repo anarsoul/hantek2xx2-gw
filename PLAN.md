@@ -10,7 +10,3 @@ In this order.
   Not modelled in `xo2/src/sim.rs`, and needed for it: the divider of the PLL that `c8 07` writes, so the clock of the capture is 125 MHz there whatever the time base ("The clocks of the FPGA" in `docs/fpga.md`).
 - Load `gateware/first.v` into the SRAM over JTAG: "Loading the first design over JTAG" in [gateware/README.md](gateware/README.md).
   Write down what was seen there and in `docs/jtag.md`.
-- Load the SRAM over the port of PB4, so that the scope can do it without an adapter.
-  It needs `0e 01`, the erase of the SRAM, which is allowed for this only: see "Things that can brick a scope" in [AGENTS.md](AGENTS.md).
-  Lattice's guide says since its revision 5.1 that this port can write the SRAM; no report of it on a MachXO2 was found, and it was not tried.
-  First try it on another board with the same chip: "Trying it on another board" in [gateware/README.md](gateware/README.md).

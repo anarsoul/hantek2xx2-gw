@@ -34,6 +34,7 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
   It knows no delays.
 - `run.rs`: `run`, the steps of the command line (transfers, levels of pads, waits) with any configuration that has the chip select on `PB4C`.
 - `trial.rs`: `check`, whether the configuration made of `gateware/trial.v` does what it should.
+  `port_stays` tells whether a design keeps the configuration port on, `SLAVE_SPI_PORT` `ENABLE`: `first.rs` asks it too.
   Its parts run on threads, each with a `Sim` of its own; `gateware/test.sh` builds the designs and calls both checks.
 - `first.rs`: `check`, whether the configuration made of `gateware/first.v` does what it should:
   the frames to the input stages from the first clock on, the offsets, the pads that stay low, the version, and that it drives no other pad.

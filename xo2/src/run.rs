@@ -20,6 +20,8 @@ enum Step {
     Show(Vec<String>),
     /// In steps of the simulation.
     Wait(u64),
+    /// After each byte of the transfers from here on, in the same steps.
+    Pause(u64),
 }
 
 fn bytes(text: &str) -> Option<Vec<u8>> {
@@ -48,12 +50,17 @@ fn step(text: &str) -> Result<Step, String> {
     if let Some(pads) = text.strip_suffix('?') {
         return Ok(Step::Show(pads.split(',').map(str::to_string).collect()));
     }
-    if let Some(wait) = text.strip_prefix("wait=") {
-        let wait = time(wait).ok_or(format!("{text}: give the time as 500ns, 10us or 1ms"))?;
-        if wait > LONGEST {
-            return Err(format!("{text}: the longest wait is 10ms"));
+    for (name, make) in [
+        ("wait=", Step::Wait as fn(u64) -> Step),
+        ("pause=", Step::Pause),
+    ] {
+        if let Some(wait) = text.strip_prefix(name) {
+            let wait = time(wait).ok_or(format!("{text}: give the time as 500ns, 10us or 1ms"))?;
+            if wait > LONGEST {
+                return Err(format!("{text}: the longest time is 10ms"));
+            }
+            return Ok(make(wait.as_nanos() as u64 / STEP_NS));
         }
-        return Ok(Step::Wait(wait.as_nanos() as u64 / STEP_NS));
     }
     if let Some((pad, value)) = text.split_once('=') {
         return match value {
@@ -122,6 +129,7 @@ pub fn run(d: &Design, list: &[String]) -> Result<(), String> {
                 println!("{text} {levels}");
             }
             Step::Wait(count) => sim.step(*count),
+            Step::Pause(count) => sim.pauses = vec![*count],
         }
     }
     Ok(())
@@ -137,6 +145,7 @@ mod tests {
         assert_eq!(step("A80311"), Ok(Step::Transfer(vec![0xa8, 3, 0x11], 0)));
         assert_eq!(step("PR2A=1"), Ok(Step::Set("PR2A".to_string(), 1)));
         assert_eq!(step("wait=10us"), Ok(Step::Wait(5000)));
+        assert_eq!(step("pause=300ns"), Ok(Step::Pause(150)));
         assert_eq!(
             step("PL3A,PB11C?"),
             Ok(Step::Show(vec!["PL3A".to_string(), "PB11C".to_string()]))
@@ -153,6 +162,7 @@ mod tests {
             "wait=10",
             "wait=us",
             "wait=11ms",
+            "pause=1",
         ] {
             assert!(step(wrong).is_err(), "{wrong}");
         }
