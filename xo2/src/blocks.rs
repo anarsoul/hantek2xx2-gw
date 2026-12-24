@@ -64,6 +64,11 @@ impl Efb {
         }
     }
 
+    /// What was last written to a register over the Wishbone port.
+    pub fn register(&self, adr: u8) -> u8 {
+        self.reg[usize::from(adr)]
+    }
+
     /// The byte the slave sends next: the one written to SPITXDR, taken as the byte starts.
     pub fn start_byte(&mut self) -> u8 {
         let out = if self.tx_full { self.txdr } else { 0xff };

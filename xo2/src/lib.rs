@@ -7,6 +7,7 @@
 //! out what the pins of the FPGA do.
 
 pub mod blocks;
+pub mod cdc;
 pub mod design;
 pub mod pins;
 pub mod sim;

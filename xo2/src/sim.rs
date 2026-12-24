@@ -84,7 +84,7 @@ pub fn level(value: u8) -> char {
 
 /// A cell of logic without a clock.
 #[derive(Clone)]
-enum Cell {
+pub(crate) enum Cell {
     Lut {
         init: u16,
         a: [Sig; 4],
@@ -116,7 +116,7 @@ enum Cell {
 }
 
 impl Cell {
-    fn inputs(&self) -> Vec<Sig> {
+    pub(crate) fn inputs(&self) -> Vec<Sig> {
         match self {
             Cell::Lut { a, .. } | Cell::Read { a, .. } => a.to_vec(),
             Cell::Carry { a, fci, .. } => a[0].iter().chain(&a[1]).chain([fci]).copied().collect(),
@@ -124,7 +124,7 @@ impl Cell {
         }
     }
 
-    fn outputs(&self) -> Vec<Sig> {
+    pub(crate) fn outputs(&self) -> Vec<Sig> {
         match self {
             Cell::Lut { f, .. } | Cell::Mux { f, .. } => vec![*f],
             Cell::Carry { f, fco, .. } => vec![f[0], f[1], *fco],
@@ -135,14 +135,14 @@ impl Cell {
 
 /// A level that is a signal, a signal inverted, or fixed.
 #[derive(Clone, Copy)]
-enum Level {
+pub(crate) enum Level {
     Is(Sig),
     Not(Sig),
     Fixed(bool),
 }
 
 /// Something that happens on an edge of a clock: all of an edge take their inputs first, then change what they drive.
-enum Action {
+pub(crate) enum Action {
     Ff {
         q: Sig,
         data: Sig,
@@ -175,19 +175,19 @@ enum Action {
 }
 
 /// A block RAM and its pins.
-struct Block {
+pub(crate) struct Block {
     ram: Ebr,
     /// Of port A and B: the width, the outputs, and the output register: what was read one edge before.
-    width: [u8; 2],
-    outs: [Vec<Sig>; 2],
+    pub(crate) width: [u8; 2],
+    pub(crate) outs: [Vec<Sig>; 2],
     latch: [u32; 2],
 }
 
 /// An output pad: its data, its enable, and the level of the enable that turns the pad off.
 #[derive(Clone, Copy)]
-struct Out {
-    data: Sig,
-    enable: Option<Sig>,
+pub(crate) struct Out {
+    pub(crate) data: Sig,
+    pub(crate) enable: Option<Sig>,
     off: u8,
 }
 
@@ -246,32 +246,34 @@ struct Watch {
 
 pub struct Sim {
     sig: HashMap<Wire, Sig>,
-    names: Vec<Wire>,
+    pub(crate) names: Vec<Wire>,
     net: Net,
     /// The logic, each cell after those that feed it.
-    cells: Vec<Cell>,
+    pub(crate) cells: Vec<Cell>,
     /// Of an edge of a clock, (signal, level after it): what happens on it.
-    edges: Vec<((Sig, u8), Vec<Action>)>,
+    pub(crate) edges: Vec<((Sig, u8), Vec<Action>)>,
     /// What an edge took as it came, for each of its actions.
     taken: Vec<u64>,
     /// The flip-flops with an asynchronous reset: the reset, the output and its value in reset.
-    resets: Vec<(Level, Sig, u8)>,
+    pub(crate) resets: Vec<(Level, Sig, u8)>,
     /// The 16x4 RAMs, a word of 4 bits per address, and the cells that read each one.
     mem: Vec<[u8; 16]>,
     mem_readers: Vec<Vec<u32>>,
-    blocks: Vec<Block>,
+    pub(crate) blocks: Vec<Block>,
     pub efb: Efb,
-    efb_out: Vec<Sig>,
-    efb_ack: Sig,
+    pub(crate) efb_out: Vec<Sig>,
+    pub(crate) efb_ack: Sig,
     /// An input pad: its signal.
-    pads: HashMap<String, Sig>,
-    outs: HashMap<String, Out>,
+    pub(crate) pads: HashMap<String, Sig>,
+    pub(crate) outs: HashMap<String, Out>,
     /// The clocks with something on an edge, and their level after the last step.
     clocks: Vec<Sig>,
     last: Vec<u8>,
-    primary: [Sig; 4],
+    pub(crate) primary: [Sig; 4],
     pub step_no: u64,
     watch: Option<Watch>,
+    /// The signals whose changes are counted: the signal, its level at the last step and the count.
+    counted: Vec<(Sig, u8, u32)>,
 }
 
 impl Sim {
@@ -302,6 +304,7 @@ impl Sim {
             primary: [0; 4],
             step_no: 0,
             watch: None,
+            counted: Vec::new(),
         };
         sim.create(Wire::One, 1);
         sim.build(d)?;
@@ -965,6 +968,13 @@ impl Sim {
     /// After a change of clocks or inputs: flip-flops on every edge that follows, until nothing moves.
     pub fn propagate(&mut self) {
         self.follow();
+        for (s, last, count) in &mut self.counted {
+            let now = self.net.v[*s as usize];
+            if now != *last {
+                *last = now;
+                *count += 1;
+            }
+        }
         if let Some(mut watch) = self.watch.take() {
             let now: Vec<u8> = watch.pads.iter().map(|&out| self.drives(out)).collect();
             if watch.seen.last().is_none_or(|(_, last)| *last != now) {
@@ -1008,6 +1018,52 @@ impl Sim {
             }
             self.propagate();
         }
+    }
+
+    /// A copy of the input pad `pad` that the flip-flops with the outputs `late` get in place of it, as reset and
+    /// as clock enable: for an edge of the pad that some take a clock later than the others. Returns the copy
+    /// and the count of flip-flops that got it.
+    pub(crate) fn copy(&mut self, pad: &str, late: &[Sig]) -> (Sig, usize) {
+        let from = self.input_pad(pad);
+        let copy = self.create(Wire::Global(format!("{pad}_LATE")), self.net.get(from));
+        self.net.readers.push(Vec::new());
+        let mut count = 0;
+        let mut swap = |level: &mut Level| match level {
+            Level::Is(s) | Level::Not(s) if *s == from => {
+                *s = copy;
+                true
+            }
+            _ => false,
+        };
+        for (_, actions) in &mut self.edges {
+            for action in actions {
+                if let Action::Ff { q, ce, reset, .. } = action
+                    && late.contains(q)
+                {
+                    let swapped = swap(ce) | reset.as_mut().is_some_and(&mut swap);
+                    count += usize::from(swapped);
+                }
+            }
+        }
+        (copy, count)
+    }
+
+    /// Counts the changes of `signals` from now on, as seen after each step.
+    pub(crate) fn count(&mut self, signals: &[Sig]) {
+        self.counted = signals.iter().map(|&s| (s, self.net.get(s), 0)).collect();
+    }
+
+    /// The changes of each counted signal since the last call.
+    pub(crate) fn counts_since(&mut self) -> Vec<u32> {
+        self.counted
+            .iter_mut()
+            .map(|c| std::mem::take(&mut c.2))
+            .collect()
+    }
+
+    /// Puts a level on a signal that nothing drives, as the copy of a pad.
+    pub(crate) fn force(&mut self, s: Sig, value: u8) {
+        self.net.set(s, value);
     }
 
     fn input_pad(&self, pad: &str) -> Sig {

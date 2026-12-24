@@ -1,14 +1,19 @@
-//! `xo2 trace` and `xo2 sim`: what the pads of a decoded configuration are routed to, and what they do.
+//! `xo2 trace`, `xo2 sim`, `xo2 cdc` and `xo2 select`: what the pads of a decoded configuration are routed
+//! to and what they do, and what crosses between its clocks.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use xo2::cdc::{self, Cdc};
 use xo2::design::Design;
 use xo2::pins;
+use xo2::sim::Sim;
 
 const USAGE: &str = "\
 Usage: xo2 trace CONFIG --db DB
        xo2 sim CONFIG --db DB [--no-capture]
+       xo2 cdc CONFIG --db DB [--all | --about NAME[,NAME...]]
+       xo2 select CONFIG --db DB
 
 Follows and runs a decoded configuration of the MachXO2-1200 of the scope.
 
@@ -19,14 +24,23 @@ Follows and runs a decoded configuration of the MachXO2-1200 of the scope.
                 take four captures with a known code on the pads of the ADC
                 and print which pad each bit of a sample is.
 
+  cdc           Print the clocks and what crosses from one to another: which
+                signals, and whether a synchronizer takes them.
+  select        Run a read and a write with the chip select a clock late at
+                each flip-flop that it goes to, and print which ones matter.
+
   CONFIG        The output of tools/xo2unpack.py.
   --db DB       The database of prjtrellis (prjtrellis-db, or database/ of
                 prjtrellis).
-  --no-capture  Leave out the captures that give the pads of the ADC.";
+  --no-capture  Leave out the captures that give the pads of the ADC.
+  --all         Every signal that crosses, not groups of them.
+  --about NAME  A flip-flop by its output, as R9C10_Q1: its clock, what its
+                inputs are made of and what reads it.";
 
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let (mut command, mut config, mut db, mut capture) = (None, None, None, true);
+    let (mut all, mut about) = (false, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -35,6 +49,8 @@ fn run() -> Result<(), String> {
             }
             "--db" => db = Some(PathBuf::from(args.next().ok_or("--db needs a folder")?)),
             "--no-capture" => capture = false,
+            "--all" => all = true,
+            "--about" => about = Some(args.next().ok_or("--about needs a name")?),
             _ if arg.starts_with('-') => {
                 return Err(format!("{arg} is not an option of xo2\n\n{USAGE}"));
             }
@@ -50,6 +66,20 @@ fn run() -> Result<(), String> {
     match command.as_str() {
         "trace" => pins::trace(&design),
         "sim" => pins::run(&design, capture)?,
+        "cdc" => {
+            let sim = Sim::new(&design)?;
+            let mut cdc = Cdc::new(&sim);
+            cdc.watch(&design)?;
+            match about {
+                Some(names) => names.split(',').for_each(|name| cdc.about(name)),
+                None => {
+                    cdc.print(all);
+                    println!();
+                    cdc::divider(&design)?;
+                }
+            }
+        }
+        "select" => cdc::select(&design)?,
         _ => return Err(format!("{command} is not a command of xo2\n\n{USAGE}")),
     }
     Ok(())
