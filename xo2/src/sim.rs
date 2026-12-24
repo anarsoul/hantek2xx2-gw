@@ -30,7 +30,8 @@
 //! - The EFB: its Wishbone port and its SPI slave by bytes, nothing else of
 //!   it.
 //! - The PLL: its four outputs as clocks of 250, 125, 62.5 and 250 MHz with
-//!   edges together, and locked.
+//!   edges together, and locked, whatever its dividers are set to. Which
+//!   primary clock is which output is followed back from the centre mux.
 //! - A pad as its data and its output enable, which TSMUX may invert. The
 //!   registers in the pads are not modelled: the three pads that have one
 //!   (PR5A, PT9B, PR9C, the clocks of the ADC and of the DAC, each an ODDR
@@ -50,16 +51,42 @@ use crate::design::{Design, Wire, kind, position};
 
 /// The time of a step.
 pub const STEP_NS: u64 = 2;
-/// The primary clocks by the centre mux of this configuration: PCLK0 is CLKOS (125 MHz),
-/// PCLK1 CLKOP (250), PCLK2 CLKOS2 (62.5), PCLK3 CLKOS3 (250): steps for half a period.
-const HALF: [u64; 4] = [2, 1, 4, 1];
-/// The outputs of the PLL and the primary clock that each one is.
-const PLL_OUT: [(&str, u32); 4] = [
-    ("JCLKOP_PLL", 1),
-    ("JCLKOS_PLL", 0),
-    ("JCLKOS2_PLL", 2),
-    ("JCLKOS3_PLL", 3),
+/// An output of the PLL.
+pub(crate) struct Output {
+    wire: &'static str,
+    pub(crate) name: &'static str,
+    /// The steps for half a period.
+    half: u64,
+}
+
+const fn output(wire: &'static str, name: &'static str, half: u64) -> Output {
+    Output { wire, name, half }
+}
+
+/// The outputs of the PLL, by the number of the primary clock that each one is in Hantek's configuration.
+const PLL: [Output; 4] = [
+    output("JCLKOS_PLL", "CLKOS 125 MHz", 2),
+    output("JCLKOP_PLL", "CLKOP 250 MHz", 1),
+    output("JCLKOS2_PLL", "CLKOS2 62.5 MHz", 4),
+    output("JCLKOS3_PLL", "CLKOS3 250 MHz", 1),
 ];
+
+/// The output of the PLL, as its place in `PLL`, that each primary clock is, from those that the routing
+/// tells. The others get what is left, the one of the same number first.
+fn share(told: [Option<usize>; 4]) -> [usize; 4] {
+    let mut out = told;
+    for same in [true, false] {
+        for n in 0..4 {
+            let free = |k: &usize| !out.contains(&Some(*k)) && (!same || *k == n);
+            if out[n].is_none() {
+                out[n] = (0..4).find(free);
+            }
+        }
+    }
+    // There are as many outputs as clocks, so there is one left for each.
+    out.map(|k| k.expect("an output of the PLL for each clock"))
+}
+
 const SLICES: [char; 4] = ['A', 'B', 'C', 'D'];
 const PINS: [char; 4] = ['A', 'B', 'C', 'D'];
 /// The edges of clocks made by logic that are followed in one step.
@@ -272,6 +299,8 @@ pub struct Sim {
     clocks: Vec<Sig>,
     last: Vec<u8>,
     pub(crate) primary: [Sig; 4],
+    /// The output of the PLL that each primary clock is.
+    pub(crate) clock_of: [&'static Output; 4],
     pub step_no: u64,
     watch: Option<Watch>,
     /// The signals whose changes are counted: the signal, its level at the last step and the count.
@@ -304,6 +333,7 @@ impl Sim {
             clocks: Vec::new(),
             last: Vec::new(),
             primary: [0; 4],
+            clock_of: PLL.each_ref(),
             step_no: 0,
             watch: None,
             counted: Vec::new(),
@@ -378,6 +408,11 @@ impl Sim {
         for n in 0..4 {
             self.primary[n] = self.out(Wire::Primary(n as u32));
         }
+        self.clock_of = share([0, 1, 2, 3].map(|n| {
+            let source = d.source(&Wire::Global(format!("VPRXCLKI{n}")));
+            PLL.iter().position(|out| source.name() == Some(out.wire))
+        }))
+        .map(|k| &PLL[k]);
         for t in &d.grid {
             let at = position(t).unwrap_or((-1, -1));
             let kind = kind(t);
@@ -388,9 +423,8 @@ impl Sim {
             } else if kind == "CIB_CFG0" {
                 self.build_efb(d, at);
             } else if kind.starts_with("GPLL") {
-                for (name, n) in PLL_OUT {
-                    self.sig
-                        .insert(Wire::at(at, name), self.primary[n as usize]);
+                for (out, clock) in self.clock_of.into_iter().zip(self.primary) {
+                    self.sig.insert(Wire::at(at, out.wire), clock);
                 }
                 // Locked: signal 0 is the constant 1.
                 for name in ["JLOCK_PLL", "JINTLOCK_PLL"] {
@@ -1033,8 +1067,8 @@ impl Sim {
     pub fn step(&mut self, count: u64) {
         for _ in 0..count {
             self.step_no += 1;
-            for (n, half) in HALF.into_iter().enumerate() {
-                if self.step_no.is_multiple_of(half) {
+            for n in 0..4 {
+                if self.step_no.is_multiple_of(self.clock_of[n].half) {
                     let clock = self.primary[n];
                     self.net.set(clock, self.net.get(clock) ^ 1);
                 }
@@ -1179,5 +1213,20 @@ impl Sim {
     /// Reads `size` bytes of a register.
     pub fn read(&mut self, register: u8, size: usize) -> Vec<u8> {
         self.spi(&[0xa0, register, 0xa0], size).split_off(3)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clocks() {
+        // Hantek's: the source of clock 0 is not told by the routing.
+        assert_eq!(share([None, Some(1), Some(2), Some(3)]), [0, 1, 2, 3]);
+        // The trial: clock 3 is not used.
+        assert_eq!(share([Some(0), Some(2), Some(1), None]), [0, 2, 1, 3]);
+        assert_eq!(share([Some(3), None, None, None]), [3, 1, 2, 0]);
+        assert_eq!(share([None; 4]), [0, 1, 2, 3]);
     }
 }

@@ -7,7 +7,7 @@ Nothing here was loaded into a device, and nothing here can be yet: no program i
 ## What is here
 
 - `trial.v`, `trial.lpf`: a design that uses what a gateware for the scope needs.
-  The PLL with its four outputs (250, 125, 62.5 and 250 MHz from 25 MHz), the EFB with its SPI slave and a Wishbone master for it, a block RAM written on one clock and read on another, and a few registers with the framing of Hantek's (`a8`, `a0`).
+  The PLL with its four outputs (250, 125, 62.5 and 250 MHz from 25 MHz), the EFB with its SPI slave and a Wishbone master for it, a block RAM written on one clock and read on another, registers with the framing of Hantek's (`a8`, `a0`), and a phase accumulator and a pulse train at 250 MHz.
   It is not a gateware for the scope.
 - `nextpnr-efb.patch`: what nextpnr lacks for the EFB, see below.
 
@@ -17,7 +17,7 @@ With yosys, nextpnr-himbaechel with the patch, and `ecppack` of prjtrellis with 
 
     yosys -q -p "synth_lattice -family xo2 -top top -json trial.json" trial.v
     nextpnr-himbaechel --device LCMXO2-1200HC-4TG100C --json trial.json \
-        -o lpf=trial.lpf -o textcfg=trial.config --timing-allow-fail
+        -o lpf=trial.lpf -o textcfg=trial.config
     ecppack --db prjtrellis-db --compress trial.config trial.bit
 
 Then, to run it on the computer as Hantek's configuration is run:
@@ -53,11 +53,29 @@ and `xo2::sim::Sim` on `trial2.config`.
   The 50 pads that Hantek's design uses are all in the TQFP100, the TQFP144 and the csBGA132.
   The trial names the pins of the TQFP100; the configuration is the same for the three, as it has pads and not pins.
   The chip of a 2C72 is marked `LCMXO2-1200HC-4TG100C`, the TQFP100 (`docs/jtag.md`).
-- **250 MHz is not given.**
-  At the speed grade `-4` the trial reaches 168 to 183 MHz on the clock of the generator, by the seed, with an adder of 32 bits that takes a number from another clock.
-  Hantek's design has 184 flip-flops on that clock.
-  The chip of a 2C72 is of that grade, by its marking.
-- **The registers of the trial work** in `xo2/`: 31 read back what was written and register 05 the version, with six values of `--seed`, also after writes of 1 to 3 bytes.
+- **250 MHz takes one LUT between two flip-flops.**
+  At the speed grade `-4`, which the chip of a 2C72 has by its marking, the generator of the trial reaches 263 to 289 MHz with six values of `--seed`.
+  What was tried before it:
+
+  | The phase, 32 bits | MHz |
+  |---|---|
+  | One adder, with a number from another clock | 168 to 183 |
+  | 8 parts of 4 bits, a carry chain in each | 200 to 222 |
+  | 16 parts of 2 bits, functions of 5 inputs | 204 to 231 |
+  | 32 parts of a bit, functions of 3 inputs | 263 to 289 |
+
+  By nextpnr's estimate a way from one LUT to the next takes up to 2 ns of the 4, and into a carry chain and out of it 1.6 ns.
+  Bit k of the phase is k clocks behind bit 0, and a new step reaches it k clocks later too, so the frequency changes from one clock to the next.
+  This costs flip-flops: 66 of them bring the top 12 bits together again.
+- **The generator works** in `xo2/`: with nine steps the pads of the DAC are the top 12 bits of a phase of 32 bits at every clock, and a change of the step is one clean change.
+  The pulse train is low for the value plus one of 65536 clocks, as Hantek's, for 17 values, and no period is made of two values.
+- **A number crosses to 250 MHz while it stands still.**
+  The registers `18` (the step, 4 bytes) and `0a` (the pulse train, 2 bytes) are kept in flip-flops at 62.5 MHz.
+  A clock after the last byte a bit changes, goes through a synchronizer, and the number is taken then.
+- **The clocks are not in step with each other on the chip.** nextpnr takes the outputs of the PLL to the global nets over ordinary routing, where Hantek's design has the direct ways.
+  `xo2/` has their edges together, so it does not show a fault that comes from this.
+  It also had the primary clocks fixed as Hantek's design has them; now it follows each back to its output of the PLL.
+- **The registers of the trial work** in `xo2/`: 30 read back what was written, register 05 the version and register 10 the block RAM, with six values of `--seed`, also after writes of 1 to 3 bytes.
   They read as zero at first, by two faults of `xo2/`, and `trial.v` had one of its own:
   - nextpnr takes every input to the logic by way of the register block of its pad (`INDDx`), as the database of prjtrellis has one bit for `JQn` from `JDIx` and for `JDIx` from `INDDx`.
     Hantek's configuration has that bit on no pad, and `xo2/` did not know the way:
@@ -66,7 +84,7 @@ and `xo2::sim::Sim` on `trial2.config`.
   - `xo2/` wrote the RAM of a tile on every clock, as Hantek's design does, and did not look at the write enable.
   - `trial.v` answered a byte late.
 - **The clock of the registers has a margin.**
-  With a step of the frame on each clock it reaches 101 to 124 MHz at the grade `-4`, for 62.5 MHz; before that it was 78 MHz.
+  With a step of the frame on each clock it reaches 91 to 92 MHz at the grade `-4`, for 62.5 MHz. yosys makes a shifter of a byte written into a number by an index, `step[8 * at +: 8]`, and that alone took it down to 50 MHz.
 - **The chip select goes through a synchronizer**, which Hantek's design leaves out ("The clocks of the FPGA" in `docs/fpga.md`).
   A frame begins at its falling edge, and its rising edge resets nothing: the last byte of a write is still in the EFB then.
 

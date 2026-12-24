@@ -16,14 +16,6 @@ use crate::design::Design;
 use crate::pins;
 use crate::sim::{Action, Cell, Level, Sig, Sim};
 
-/// The primary clocks of this configuration, as `sim` has them.
-const PRIMARY: [&str; 4] = [
-    "CLKOS 125 MHz",
-    "CLKOP 250 MHz",
-    "CLKOS2 62.5 MHz",
-    "CLKOS3 250 MHz",
-];
-
 /// What logic ends in when it is followed back.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Leaf {
@@ -433,7 +425,7 @@ impl<'a> Cdc<'a> {
 
     fn clock(&self, clock: Sig) -> String {
         match self.sim.primary.iter().position(|&p| p == clock) {
-            Some(n) => PRIMARY[n].to_string(),
+            Some(n) => self.sim.clock_of[n].name.to_string(),
             None => self.sim.name(clock),
         }
     }
@@ -799,7 +791,7 @@ pub fn select(d: &Design) -> Result<(), String> {
     let all: Vec<Sig> = takers.iter().map(|t| t.0).collect();
     println!(
         "{SELECT}, the chip select, goes to {count} flip-flops of {}.",
-        PRIMARY[2]
+        sim.clock_of[2].name
     );
     if tried(d, &[], Late::Never, 0)? != [true; 3] {
         return Err(
