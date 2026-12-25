@@ -50,12 +50,22 @@ build() {
     "$xo2" "$design" "$name.config" --db "$db"
 }
 
-# The third has the acquisition in a file of its own.
+# The third is in more than one file. nextpnr finds no place for all of its flip-flops with some seeds if yosys
+# gives clock enables and resets of their own to one or two of them: those of a slice share both. So the
+# flip-flops are made a step early, where the least number can be told, 3. The cells are those that
+# synth_lattice asks for.
 synthesize() {
     design=$1
-    set -- "$here/spi.v" "$here/$design.v"
-    [ "$design" != third ] || set -- "$@" "$here/capture.v"
-    yosys -q -p "synth_lattice -family xo2 -top top -json $out/$design.json" "$@"
+    synth="synth_lattice -family xo2 -top top"
+    if [ "$design" = third ]; then
+        yosys -q -p "$synth -run :map_ffs; opt_clean; dfflegalize -mince 3 -minsrst 3 \
+            -cell \$_DFF_?_ 01 -cell \$_DFF_?P?_ r -cell \$_SDFF_?P?_ r \
+            -cell \$_DFFE_??_ 01 -cell \$_DFFE_?P??_ r -cell \$_SDFFE_?P??_ r; \
+            $synth -run map_ffs: -json $out/$design.json" \
+            "$here/spi.v" "$here/third.v" "$here/capture.v" "$here/board.v"
+    else
+        yosys -q -p "$synth -json $out/$design.json" "$here/spi.v" "$here/$design.v"
+    fi
 }
 
 for design in $designs; do

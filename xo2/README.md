@@ -54,7 +54,8 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
   the status and the addresses after captures in every mode, with many counts and dividers, round the ring and at four speeds of the clock;
   a start from every state, reads while a roll runs, and registers written in part or twice;
   the wait of an auto sweep;
-  that no other register of the EFB can be written with `c8`, that the PLL has its port on (`PLL_USE_WB`), and with `first.rs` the offsets, the input stages and the pads that stay low.
+  the frames of the input stages for every byte, the coils of the relays when nobody takes them back, and the offsets, also when they are written at the end of a period;
+  that no other register of the EFB can be written with `c8`, that the PLL has its port on (`PLL_USE_WB`), and with `first.rs` the pads that stay low.
 - `main.rs`: the command line, `xo2 trace`, `xo2 sim`, `xo2 cdc`, `xo2 select`, `xo2 capture`, `xo2 run`, `xo2 trial`, `xo2 first`, `xo2 second` and `xo2 third`.
 
 The first version was in Python (`tools/xo2trace.py`, `tools/xo2sim.py`).

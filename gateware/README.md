@@ -14,6 +14,7 @@ Started on 2026-12-23.
 - `second.v`, `second.lpf`: a capture of channel 1 without a trigger, see "The second design".
 - `third.v`, `third.lpf`: the beginning of the acquisition for the firmware, see "The third design".
 - `capture.v`: the part of the third design that is on the clock of the capture.
+- `board.v`: the input stages and the offsets of the third design.
 - `spi.v`: the EFB with its SPI slave and the framing of the registers, used by all four, and for the third the divider of CLKOS, `c8 07`.
 - `nextpnr-efb.patch`: what nextpnr lacks for the EFB, see below.
 - `test.sh`: builds the four designs with the seeds that it is given and checks each result, see "Checking it".
@@ -40,7 +41,7 @@ and `xo2 run` or `xo2 trial` on `trial2.config`.
 
     gateware/test.sh prjtrellis-db 1 2 3 4 5 6
 
-builds the four designs with each of these values of `--seed`, four at a time (4 minutes for these six with `JOBS=6` and 12 processors), and ends with 1 if a clock does not pass or `xo2 trial`, `xo2 first`, `xo2 second` or `xo2 third` finds a fault.
+builds the four designs with each of these values of `--seed`, four at a time (7 minutes for these six with 12 processors), and ends with 1 if a clock does not pass or `xo2 trial`, `xo2 first`, `xo2 second` or `xo2 third` finds a fault.
 `DESIGNS=first` builds only that one, and `JOBS` sets how many are built at a time.
 The bitstream of `first` with the seed 1 is `target/gateware/first-1.bit`.
 `NEXTPNR` names nextpnr if it is not in the `PATH`, and `CHIPDB` its file `chipdb-LCMXO2-1200.bin` if it does not find that.
@@ -203,10 +204,10 @@ Seen on the same 2C72 (2026-12-24) with the design of the commit `5126341`, load
 ## The third design
 
 `third.v` is to become the acquisition that the firmware works with in place of Hantek's design.
-So far it has the clock of the capture, and the states, the counts and the addresses of a capture, but no samples and no trigger on an edge.
-It is quiet otherwise, as the first design.
+So far it has the clock of the capture, the input stages, the offsets, and the states, the counts and the addresses of a capture, but no samples and no trigger on an edge.
 All below is from `xo2/`, with six values of `--seed`; it was not loaded into a scope.
-The clock of the capture, which has to pass at 125 MHz, reaches 143 to 153 MHz, and that of the registers, 62.5 MHz, 89 to 102 MHz.
+The clock of the capture, which has to pass at 125 MHz, reaches 139 to 157 MHz, that of the offsets, 250 MHz, 292 to 331 MHz, and that of the registers, 62.5 MHz, 94 to 109 MHz.
+It has 826 of the 1280 flip-flops and 769 of the 1280 LUTs.
 
 - **`c8 07`** writes the divider of CLKOS less one, as in Hantek's design: CLKOS is 500 MHz / 4 when the design is loaded, and 500 MHz / 5 after `c8 07 04`.
 - Only 3 to 63 are taken.
@@ -226,6 +227,16 @@ The clock of the capture, which has to pass at 125 MHz, reaches 143 to 153 MHz, 
   From the write of register `17` on the status is not that of the capture before: `04`, or `00` for a roll, until the capture has heard it.
 - **The divider of the samples**, register `0f`, counts with all its 32 bits.
   Written again with the same value, as the firmware does, it goes on as it was.
+- **The input stages**, registers `00` and `01`, get a frame after each write, as from Hantek's design.
+  Until its first write a stage gets `f0`, DC and GND, every 131 µs, as from the first design;
+  after it nothing moves on these pads without a write, but for the next point.
+- **The coils of the relays**, bits 0 and 3 of these bytes, are made for pulses of 50 ms, which the firmware ends with a second write.
+  If it does not, the design sends the byte once more without them, 100 to 102 ms after the first write with a coil.
+  Writing a coil again and again does not make this longer, and no coil is sent after it until a byte without one has been written.
+  A byte with both coils goes out with neither.
+  The design cannot do this while the FPGA is loaded or without its clock.
+- **The offsets**, registers `0a` and `0c`, have all 16 bits at 250 MHz, as Hantek's: 3815 Hz, low for the value plus one clocks of 4 ns.
+  They are in the middle, `7fff`, until the first write, and a new value begins with a period.
 - **With one channel** a sample is a byte, and the capture ends with a whole pair: one sample more is taken if it has to be.
 - **What triggers** so far is bit 2 of register `02`, and the end of the wait of an auto sweep.
 
@@ -237,8 +248,14 @@ The clock of the capture, which has to pass at 125 MHz, reaches 143 to 153 MHz, 
   While a frame reads it stands still, so the bytes of one read are of one moment.
 - That the wait of an auto sweep is over, a level through a synchronizer.
 
+An offset goes to the clock of 250 MHz at the end of a period, and does not change in the last 512 ns of one.
+
 The long counters are split in two or more: the low byte counts at every clock, and the rest some clocks after it, when it goes round.
 In one piece, with the choice of a new value behind the carry chain, they were the slowest paths, and the clock passed with some of the seeds only.
+
+**Few flip-flops with a clock enable or a reset of their own cost more than their number.**
+Those of a slice share both, and with 86 different sets nextpnr found no place for a flip-flop with three seeds of six, at 65 % of the flip-flops.
+`test.sh` has yosys make a clock enable or a reset of a flip-flop only where three or more share it (`dfflegalize -mince 3 -minsrst 3`), and logic of the others.
 
 ## Loading the first design over JTAG
 

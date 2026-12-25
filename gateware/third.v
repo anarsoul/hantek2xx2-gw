@@ -1,12 +1,16 @@
 // The third gateware for a scope, which is to become the acquisition that the firmware works with in
-// place of Hantek's design. So far it has the clock of the capture with its divider and, in capture.v,
-// the states, the counts and the addresses of a capture, but no samples and no trigger on an edge. It is
-// quiet otherwise: the input stages at GND, the offsets near the middle, as first.v, see there.
+// place of Hantek's design. So far it has the clock of the capture with its divider, in board.v the input
+// stages and the offsets, and in capture.v the states, the counts and the addresses of a capture, but no
+// samples and no trigger on an edge. The input stages are at GND and the offsets in the middle until the
+// first write.
 //
 // Registers that are written, as Hantek's unless it says so. One is taken whole with its last byte, and
 // not at all if there are fewer:
+//   00  1 byte, for the input stage of channel 1; 01, for that of channel 2. Bits 0 and 3, the coils of
+//       the relay, are taken back after 100 ms if no write does it, see board.v
 //   02  1 byte. Bit 0: the trigger is on channel 1. Bit 2: capture without a trigger
 //   06  2 bytes, the samples before the trigger; 08, 2 bytes, those after it
+//   0a  2 bytes, the offset of channel 1; 0c, 2 bytes, that of channel 2
 //   0e  1 byte. Bit 0: both halves of the ADC take one channel. Bits 2 and 3: channel 1 and 2 are on.
 //       The clock of a half that none of them asks for stands still
 //   0f  4 bytes, the divider of the samples less one: all 32 bits count
@@ -22,9 +26,9 @@
 //       times two, and one more if it is the odd byte of the pair
 // Another register reads 0, and a write of it does nothing. The bytes of one read are of one moment.
 module top(input clk25, input cs,
-  output reg stage1_sel, output reg stage1_clk, output reg stage1_data,
-  output reg stage2_sel, output reg stage2_clk, output reg stage2_data,
-  output reg offset1, output reg offset2,
+  output stage1_sel, output stage1_clk, output stage1_data,
+  output stage2_sel, output stage2_clk, output stage2_data,
+  output offset1, output offset2,
   output adc1_clk, output adc2_clk, output join1, output join2, output sync);
   // clk250 and clk have nothing to do with the divider. `sampling`, CLKOS, is 125 MHz until it is
   // written: nextpnr checks it for that, and it is never faster. Take whatever goes between it and the
@@ -42,30 +46,6 @@ module top(input clk25, input cs,
   wire on1, on2;
   assign adc1_clk = sampling && on1, adc2_clk = !sampling && on2;
 
-  // As in first.v, see there: the offsets, and the byte f0 to both input stages every 131 us.
-  reg [12:0] t = 0;
-  always @(posedge clk) t <= t + 1;
-  always @(posedge clk) begin offset1 <= t[12]; offset2 <= t[12]; end
-  localparam [7:0] SAFE = 8'hf0;
-  reg bits = 0, rest = 0, sel = 1, sck = 0, sda = 0;
-  reg [5:0] tick = 0;
-  always @(posedge clk) begin
-    tick <= t[5:0];
-    bits <= t[12:6] == 7'd2;
-    rest <= t[12:2] == 11'd48;
-    sel <= !(bits || rest);
-    sck <= bits && tick[2];
-    sda <= bits && SAFE[~tick[5:3]];
-  end
-  initial begin
-    stage1_sel = 1; stage1_clk = 0; stage1_data = 0; stage2_sel = 1; stage2_clk = 0; stage2_data = 0;
-    offset1 = 0; offset2 = 0;
-  end
-  always @(posedge clk) begin
-    stage1_sel <= sel; stage1_clk <= sck; stage1_data <= sda;
-    stage2_sel <= sel; stage2_clk <= sck; stage2_data <= sda;
-  end
-
   // A register that is written: its bytes come into `word`, one after another, and with the last one
   // `sent` changes, a clock after both stand still. The same `word` is for all of them.
   wire [3:0] n; wire [7:0] rx, register; wire [6:0] at; wire put, idle;
@@ -73,8 +53,8 @@ module top(input clk25, input cs,
   reg [1:0] size;                  // the place of the last byte
   always @*
     case (at[6:2])
-      5'h02, 5'h0e, 5'h17: size = 0;
-      5'h06, 5'h08, 5'h13: size = 1;
+      5'h00, 5'h01, 5'h02, 5'h0e, 5'h17: size = 0;
+      5'h06, 5'h08, 5'h0a, 5'h0c, 5'h13: size = 1;
       default: size = 3;
     endcase
   always @(posedge clk) begin
@@ -86,6 +66,17 @@ module top(input clk25, input cs,
     last <= put && at[1:0] == size;
     if (last) sent <= ~sent;
   end
+
+  // 65536 clocks, 1.05 ms: the measure of time for the coils and for the wait of an auto sweep.
+  reg [15:0] beat = 0; reg beats = 0;
+  always @(posedge clk) begin beat <= beat + 1; beats <= &beat; end
+
+  stages stages(.clk(clk), .beats(beats), .wrote({last && number == 5'h01, last && number == 5'h00}),
+    .word(word[7:0]), .sel({stage2_sel, stage1_sel}), .sck({stage2_clk, stage1_clk}),
+    .sda({stage2_data, stage1_data}));
+
+  offsets offsets(.clk250(clk250), .clk(clk), .wrote({last && number == 5'h0c, last && number == 5'h0a}),
+    .word(word[15:0]), .pwm({offset2, offset1}));
 
   // What is on this clock itself: the start, for the status, and the wait of an auto sweep.
   reg [1:0] starts = 0; reg auto = 0, roll = 0; reg [15:0] patience = 16'd100;
@@ -121,11 +112,9 @@ module top(input clk25, input cs,
   wire starting = heard != starts;
 
   // The wait of an auto sweep, from the state 2 on.
-  reg [15:0] beat = 0; reg beats = 0; reg [16:0] wait_left = 0;
+  reg [16:0] wait_left = 0;
   reg waits = 0;
   always @(posedge clk) begin
-    beat <= beat + 1;
-    beats <= &beat;
     waits <= auto && state == 2 && !starting;
     // Down with `sent` and not after it: a capture without samples before the trigger waits for it some
     // clocks later, and is not to see that the wait of the last one was over.

@@ -11,9 +11,9 @@ In this order.
   - A start from any state, and counts of 16 bits before and after the trigger.
   - The comparator with its two thresholds and its memory, at every clock.
 
-  `gateware/third.v` has the registers, the states, the counts, the addresses and the wait of the auto sweep:
+  `gateware/third.v` has the registers, the states, the counts, the addresses, the wait of the auto sweep, the input stages and the offsets:
   "The third design" in [gateware/README.md](gateware/README.md).
-  The samples, the ring and the comparator are missing, and the relays, the offsets and the test signal.
+  The samples, the ring, the comparator and the test signal are missing.
 
   Otherwise than Hantek's:
   - No write to the ring after the last sample.

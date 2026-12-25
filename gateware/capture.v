@@ -111,7 +111,8 @@ module capture(input clk,
   reg open = 0;                    // one of the first three: every sample is written
   // The samples that are left, less one, in two bytes as the divider: `low_left`, less one again, is below
   // zero when the low byte is 0. With the high byte 0 too, which `short` tells, the next sample is the last.
-  reg none = 1, short = 1; reg [7:0] high_left = 0; reg [8:0] low_left = 0; reg turned = 0;
+  reg none = 1, short = 1; reg [7:0] high_left = 0, fewer_left = 0;
+  reg [8:0] low_left = 0; reg turned = 0;
   reg load = 0; reg [18:0] from = POST;
   reg half = 0;                    // the next sample is the odd byte of its pair, with one channel
   // With one channel the last pair is made whole: one sample more if it has to be.
@@ -141,11 +142,12 @@ module capture(input clk,
     load <= (came && is17) || (!start && ((before && none) || (waits && !trigger)));
     from <= came && is17 ? pre : post;
     turned <= !load && tick && low_left[8];
+    fewer_left <= high_left - 8'd1;
     if (load) {none, short, high_left, low_left} <= from;
     else begin
       if (tick) low_left <= low_left[8] ? 9'd254 : low_left - 9'd1;
       if (tick && low_left[8] && short) none <= 1;
-      if (turned) begin high_left <= high_left - 8'd1; short <= high_left == 8'd1; end
+      if (turned) begin high_left <= fewer_left; short <= high_left == 8'd1; end
     end
     half <= !start && single && (half ^ tick);
   end
@@ -154,7 +156,9 @@ module capture(input clk,
   // interleaved sampling the byte of the half that the trigger looks at.
   reg start1 = 0, whole1 = 0, trigger1 = 0, odd1 = 0;
   reg [2:0] state = 4;
-  reg [11:0] at = 0; reg top = 0, round = 0;
+  // In two parts of 6 bits, a carry chain each: the pair 3071, the last of the ring, is 47 and 63.
+  reg [5:0] at_low = 0, at_high = 0; reg full = 0, top = 0, round = 0;
+  wire [11:0] at = {at_high, at_low};
   reg [12:0] edge_at = 0;
   reg [1:0] heard = 0;
   always @(posedge clk) begin
@@ -163,20 +167,23 @@ module capture(input clk,
     trigger1 <= trigger;
     odd1 <= single ? half : interleaved && source;
     state <= roll ? 3'd0 : before ? 3'd1 : waits ? 3'd2 : after ? 3'd3 : 3'd4;
-    if (start1) begin at <= 0; top <= 0; round <= 0; heard <= heard + 2'd1; end
+    top <= at_high == 6'd47;
+    if (start1) begin at_low <= 0; at_high <= 0; full <= 0; round <= 0; heard <= heard + 2'd1; end
     else if (whole1) begin
-      at <= top ? 12'd0 : at + 12'd1;
-      top <= at == 12'd3070;
-      if (top) round <= 1;
+      at_low <= at_low + 6'd1;
+      full <= at_low == 6'd62;
+      if (full) at_high <= top ? 6'd0 : at_high + 6'd1;
+      if (full && top) round <= 1;
     end
     if (trigger1) edge_at <= {at, odd1};
   end
 
   // What the registers read. All of it is as it was in one clock, `state` with the addresses.
-  reg [2:0] asked = 0;
+  reg [2:0] asked = 0; reg copy = 0;
   always @(posedge clk) begin
     asked <= {asked[1:0], ask};
-    if (asked[2] ^ asked[1]) begin
+    copy <= asked[2] ^ asked[1];
+    if (copy) begin
       heard_told <= heard;
       state_told <= state;
       triggered_told <= 0; round_told <= round; end_told <= at; edge_told <= edge_at;

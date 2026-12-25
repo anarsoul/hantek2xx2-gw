@@ -67,6 +67,7 @@ Putting one back on an erased FPGA was never tried: treat an erase as the end of
   A register that Hantek's design does not have needs a way for the firmware to tell the two designs apart, as the version in register `05`.
 - A design for a scope never leaves the select of an input stage undriven, and never holds bit 0 or 3 of what it sends there:
   they are the coils of a relay, made for pulses of 50 ms (registers 00 and 01 in `docs/fpga.md`).
+  A design that takes these bytes from the firmware takes the coils back by itself if the firmware does not, as `gateware/board.v`.
 - Take the pin of a pad on the top or the bottom edge from `docs/jtag.md` or from what `xo2 trace` prints of the result:
   `iodb.json` of prjtrellis counts the columns from 0, so its column 9 is `PT10`.
 - Hantek's configuration and what is decoded from it are not committed, they are Hantek's.

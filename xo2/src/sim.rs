@@ -51,7 +51,8 @@
 //!   (PR5A, PT9B, PR9C, the clocks of the ADC and of the DAC, each an ODDR
 //!   of two constants) are not among the outputs.
 //!
-//! One step is 2 ns, half a period of the 250 MHz clock.
+//! One step is 2 ns, half a period of the 250 MHz clock. `step_registers` runs CLKOS2 alone, for what
+//! takes long and is on that clock only.
 //!
 //! Only the logic behind a signal that changed is worked out again: each
 //! cell of logic has its place in an order in which every cell comes after
@@ -85,8 +86,9 @@ const PLL: [Output; 4] = [
     output("JCLKOS3_PLL", "CLKOS3 250 MHz", 1),
 ];
 
-/// The place of CLKOS in `PLL`.
+/// The places of CLKOS and CLKOS2 in `PLL`.
 const CLKOS: usize = 0;
+const CLKOS2: usize = 2;
 
 /// The output of the PLL, as its place in `PLL`, that each primary clock is, from those that the routing
 /// tells. The others get what is left, the one of the same number first.
@@ -1165,6 +1167,26 @@ impl Sim {
                 }
             }
         }
+    }
+
+    /// `count` steps, whole periods of 16 ns, in which only CLKOS2 runs, the clock of the registers. The other
+    /// clocks go on after them as if there had been no time. For what takes some 100 ms on that clock alone.
+    pub(crate) fn step_registers(&mut self, count: u64) {
+        let half = PLL[CLKOS2].half;
+        self.step(self.step_no.next_multiple_of(2 * half) - self.step_no);
+        let count = count.next_multiple_of(2 * half);
+        for _ in 0..count / half {
+            self.step_no += half;
+            for n in 0..4 {
+                if self.clock_of[n].wire == PLL[CLKOS2].wire {
+                    let clock = self.primary[n];
+                    self.net.set(clock, self.net.get(clock) ^ 1);
+                }
+            }
+            self.propagate();
+        }
+        self.clkos.rise += count;
+        self.clkos.fall += count;
     }
 
     /// Takes away the flip-flop with the output `name`, as `R9C10_Q1`, so that only a `Feed` or `force` drives

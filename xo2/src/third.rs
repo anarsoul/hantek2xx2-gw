@@ -1,14 +1,17 @@
 //! `xo2 third`: whether the third gateware for a scope, `gateware/third.v`, does what it does so far:
-//! the clock of the capture by `c8 07`, the states, the counts and the addresses of a capture, the
-//! version, and a quiet board as the first.
+//! the clock of the capture by `c8 07`, the states, the counts and the addresses of a capture, the input
+//! stages with their relays, the offsets, and the version.
 //!
 //! No sample is written yet, so a capture is known by what the registers tell of it.
 
 use crate::design::{Design, kind};
-use crate::first::{SAFE, STAGES, driven, offsets, quiet, stage, writes};
+use crate::first::{OFFSETS, SAFE, STAGES, driven, frames, quiet, writes};
 use crate::run::start;
-use crate::sim::{CLKOS_DIVIDER, Sim};
-use crate::trial::{Faults, Part, addresses, paused, port_stays, run_parts, same};
+use crate::sim::{CLKOS_DIVIDER, STEP_NS, Sim};
+use crate::trial::{
+    CLOCK as PULSE, Faults, PERIOD, Part, VALUES, addresses, paused, port_stays, pulses, run_parts,
+    same,
+};
 
 /// The clock of the ADC of channel 1, which is CLKOS, and that of the other half, half a period later.
 const CLOCK: &str = "PR5A";
@@ -288,6 +291,8 @@ fn shots(sim: &mut Sim, clock: u8, list: &[Shot]) -> Faults {
 /// The counts of a capture in every mode.
 fn counts(sim: &mut Sim, clock: u8) -> Faults {
     let mut list = Vec::new();
+    // What is counted is the same at every clock: with the slow ones it is how the registers get there.
+    let dividers: &[u32] = if clock < 10 { &[0, 1, 2, 9] } else { &[0, 2] };
     for mode in [0x04, 0x08, 0x0c, 0x05, 0x09, 0x0d] {
         for (pre, post) in [
             (0, 0),
@@ -299,7 +304,7 @@ fn counts(sim: &mut Sim, clock: u8) -> Faults {
             (101, 34),
             (33, 100),
         ] {
-            for divider in [0, 1, 2, 9] {
+            for &divider in dividers {
                 let source = (pre ^ mode >> 3) & 1;
                 list.push(Shot {
                     mode,
@@ -572,6 +577,318 @@ fn again(sim: &mut Sim) -> Faults {
     faults
 }
 
+/// The bits of the coils of the relay in the byte of an input stage.
+const COILS: u8 = 0x09;
+/// What a stage gets for a byte that is written.
+fn sent(byte: u8) -> u8 {
+    if byte & COILS == COILS {
+        byte & !COILS
+    } else {
+        byte
+    }
+}
+
+/// The frames that both stages get while `run` runs.
+fn both(sim: &mut Sim, run: impl FnOnce(&mut Sim)) -> Result<[Vec<(u64, u8)>; 2], String> {
+    let pads = STAGES.concat();
+    let seen = sim.frame(&pads, run);
+    let mut out = [Vec::new(), Vec::new()];
+    for (n, list) in out.iter_mut().enumerate() {
+        // The changes of this stage alone.
+        let mut own: Vec<(u64, Vec<u8>)> = Vec::new();
+        for (at, levels) in &seen {
+            let now = levels[3 * n..][..3].to_vec();
+            if own.last().is_none_or(|(_, last)| *last != now) {
+                own.push((*at, now));
+            }
+        }
+        *list = frames(&own).map_err(|e| format!("{}: {e}", STAGES[n][0]))?;
+    }
+    Ok(out)
+}
+
+/// What is no frame at all is a fault as any other.
+fn found(result: Result<Faults, String>) -> Result<Faults, String> {
+    Ok(result.unwrap_or_else(|e| vec![e]))
+}
+
+/// The bytes of both stages.
+fn bytes(list: &[Vec<(u64, u8)>; 2]) -> [Vec<u8>; 2] {
+    [0, 1].map(|n| list[n].iter().map(|(_, byte)| *byte).collect())
+}
+
+/// The input stages from the first clock on: `SAFE` every 131 us, each until its own register is written.
+fn safe(d: &Design) -> Result<Faults, String> {
+    /// 8192 clocks of 62.5 MHz.
+    const AGAIN: u64 = 8192 * 8;
+    let mut faults = Faults::new();
+    for (register, other) in [(0, 1), (1, 0)] {
+        let mut sim = Sim::new(d)?;
+        sim.set("PB4C", 1);
+        let list = both(&mut sim, |sim| {
+            sim.step(3 * AGAIN);
+            // Not a write of the register, and neither of the stage.
+            sim.spi(&[0xa8, register], 0);
+            sim.write(2, 0xffff_ffff, 4);
+            sim.step(AGAIN);
+            sim.write(register, 0x51, 1);
+            sim.step(2 * AGAIN);
+        })?;
+        let all = bytes(&list);
+        let (mine, still) = (&all[usize::from(register)], &all[other]);
+        // 10 us.
+        if list
+            .iter()
+            .any(|l| l.first().is_none_or(|(at, _)| *at > 5000))
+        {
+            faults.push("no frame in the first 10 us".to_string());
+        }
+        let before = mine.iter().take_while(|byte| **byte == SAFE).count();
+        if before < 4
+            || mine[before..] != [0x51]
+            || still.len() < 6
+            || still.iter().any(|b| *b != SAFE)
+        {
+            faults.push(format!("register {register:02x} written: {all:02x?}"));
+        }
+        // A frame to the other stage may go first, 1.2 us.
+        let every = AGAIN - 700..=AGAIN + 700;
+        if list[other]
+            .windows(2)
+            .any(|two| !every.contains(&(two[1].0 - two[0].0)))
+        {
+            faults.push("not a frame every 131 us".to_string());
+        }
+    }
+    Ok(faults)
+}
+
+/// Writes to one stage while the other, whose register was not written yet, gets its repeated frame: none is
+/// lost.
+fn meeting(d: &Design) -> Result<Faults, String> {
+    /// 8192 clocks of 62.5 MHz.
+    const AGAIN: u64 = 8192 * 8;
+    let mut faults = Faults::new();
+    for (register, other) in [(0, 1), (1, 0)] {
+        let mut sim = Sim::new(d)?;
+        sim.set("PB4C", 1);
+        sim.write(register, 0x50, 1);
+        for n in 0..24 {
+            // The frame begins 1024 steps into the period and takes 584; the register is written some 700
+            // steps after the start of the transfer.
+            sim.step(AGAIN - sim.step_no % AGAIN);
+            let byte = 0x10 | (n as u8 & 7) << 5;
+            let list = both(&mut sim, |sim| {
+                sim.step(200 + 40 * n);
+                sim.write(register, u32::from(byte), 1);
+            })?;
+            let got = bytes(&list);
+            if got[usize::from(register)] != [byte] || got[other] != [SAFE] {
+                faults.push(format!("register {register:02x}, {n}: {got:02x?}"));
+            }
+        }
+    }
+    Ok(faults)
+}
+
+/// A frame for each write of the register of an input stage, with its byte, to that stage alone.
+fn stages(sim: &mut Sim) -> Result<Faults, String> {
+    let mut faults = Faults::new();
+    // The first writes, after which there is no other frame.
+    sim.write(0, 0xf0, 1);
+    sim.write(1, 0xf0, 1);
+    sim.step(2000);
+    for value in 0..=255u8 {
+        let n = usize::from(value.count_ones() as u8 & 1);
+        let list = both(sim, |sim| {
+            sim.write(n as u8, u32::from(value), 1);
+            sim.write(n as u8, u32::from(value), 1);
+        })?;
+        let mut want = [Vec::new(), Vec::new()];
+        want[n] = vec![sent(value); 2];
+        let got = bytes(&list);
+        if got != want {
+            faults.push(format!("register {n:02x}, {value:02x}: {got:02x?}"));
+        }
+    }
+    // Neither without a write of them.
+    let list = both(sim, |sim| {
+        for register in 2..32 {
+            sim.write(register, 0xffff_ffff, 4);
+        }
+        sim.write(0x20, 0xff, 1);
+        sim.write(0x81, 0xff, 1);
+        sim.read(0, 4);
+        sim.read(1, 4);
+        sim.step(3 * 65536);
+    })?;
+    if list.iter().any(|list| !list.is_empty()) {
+        faults.push(format!("without a write: {:02x?}", bytes(&list)));
+    }
+    // Both, one right after another, and more bytes than there are.
+    let list = both(sim, |sim| {
+        sim.write(0, 0xffff_ff91, 4);
+        sim.write(1, 0x48, 1);
+        sim.write(0, 0x90, 1);
+        sim.write(1, 0x40, 1);
+    })?;
+    let want = [vec![0x91, 0x90], vec![0x48, 0x40]];
+    if bytes(&list) != want {
+        faults.push(format!("one after another: {:02x?}", bytes(&list)));
+    }
+    Ok(faults)
+}
+
+/// The coils of the relays when the firmware does not take them back: the design does after 100 ms, and does
+/// not give another pulse before a byte without them.
+fn coils(sim: &mut Sim) -> Result<Faults, String> {
+    /// The steps of 1 ms.
+    const MS: u64 = 1_000_000 / STEP_NS;
+    let mut faults = Faults::new();
+    sim.write(0, 0xf0, 1);
+    sim.write(1, 0xf0, 1);
+    sim.step(2000);
+    let list = both(sim, |sim| {
+        // A pulse that is taken back first: it does not count for the next one.
+        sim.write(0, 0x91, 1);
+        sim.step_registers(5 * MS);
+        sim.write(0, 0x90, 1);
+        sim.write(1, 0x4c, 1);
+        sim.step_registers(MS);
+        // Again and again, and the other coil.
+        for value in [0x51, 0x51, 0x58, 0x51, 0x51, 0x51, 0x51, 0x51, 0x51, 0x51] {
+            sim.write(0, value, 1);
+            sim.step_registers(12 * MS);
+        }
+    })?;
+    let (first, second) = (&list[0], &list[1]);
+    let got = bytes(&list);
+    let since = |at: u64, from: u64| (at - from) as f64 / MS as f64;
+    // The ninth write is 96 ms after the first and the tenth 108 ms: the design's own frame is between them.
+    let want = [
+        0x91, 0x90, 0x51, 0x51, 0x58, 0x51, 0x51, 0x51, 0x51, 0x51, 0x51, 0x50, 0x50,
+    ];
+    if got[0] != want {
+        faults.push(format!("register 00: {:02x?}", got[0]));
+    }
+    let dry = first.iter().skip(2).position(|(_, byte)| *byte == 0x50);
+    match dry.map(|n| since(first[n + 2].0, first[2].0)) {
+        Some(ms) if (99.0..=102.5).contains(&ms) => {}
+        ms => faults.push(format!("register 00: the coil was on for {ms:?} ms")),
+    }
+    match second[..] {
+        [(on, 0x4c), (off, 0x44)] if (99.0..=102.5).contains(&since(off, on)) => {}
+        _ => faults.push(format!("register 01: {second:?}")),
+    }
+    // Still none, then one without a coil, and with one again.
+    let list = both(sim, |sim| {
+        for value in [0x59, 0x58, 0x51, 0x50, 0x51, 0x50] {
+            sim.write(0, value, 1);
+        }
+    })?;
+    if bytes(&list)[0] != [0x50, 0x50, 0x50, 0x50, 0x51, 0x50] {
+        faults.push(format!("after it: {:02x?}", bytes(&list)[0]));
+    }
+    Ok(faults)
+}
+
+/// The registers of the offsets.
+const OFFSET: [u8; 2] = [0x0a, 0x0c];
+
+/// The offsets of both channels, one after another: every value, from the one before it.
+fn offsets(sim: &mut Sim, values: &[u32]) -> Faults {
+    let mut faults = Faults::new();
+    sim.divide_clkos(63);
+    // The middle until the first write.
+    let mut last = 0x7fff;
+    for &value in values {
+        for n in [0, 1] {
+            faults.extend(pulses(sim, (OFFSETS[n], OFFSET[n]), last, value));
+        }
+        last = value;
+    }
+    faults
+}
+
+/// The offsets written at every place around the end of a period, at once followed by another write: the
+/// period that begins there has the old value or the new one, and no mixture.
+fn closing(sim: &mut Sim, places: &[(u64, usize)]) -> Faults {
+    /// The steps of a write of 2 bytes.
+    const WRITE: u64 = 4 * 224 + 144;
+    /// How long before the end of the period the first place is, 5.2 us.
+    const EARLY: u64 = 2600;
+    let mut faults = Faults::new();
+    // Different in every part of 2 bits.
+    let values = [0x5555, 0xaaaa];
+    for register in OFFSET {
+        sim.write(register, values[1], 2);
+    }
+    // The clock of the capture has no part in this: slow, it takes less time to run.
+    sim.divide_clkos(63);
+    let seen = sim.frame(&OFFSETS, |sim| sim.step(5 * PERIOD * PULSE / 2));
+    let falls: Vec<u64> = seen
+        .windows(2)
+        .filter(|two| two[0].1[0] == 1 && two[1].1[0] == 0)
+        .map(|two| two[1].0)
+        .collect();
+    let Some(&begin) = falls.last() else {
+        return vec!["no period".to_string()];
+    };
+    for (n, &(place, more)) in places.iter().enumerate() {
+        // The design asks its SPI slave for a byte every 4 clocks, and the period is a multiple of that: a
+        // transfer of an odd number of bytes moves this against the period.
+        if more > 0 {
+            sim.spi(&[0xff; 8][..more], 0);
+        }
+        let value = values[n % 2];
+        let mut end = begin + (sim.step_no - begin).next_multiple_of(PERIOD * PULSE);
+        if end < sim.step_no + WRITE + EARLY + 1000 {
+            end += PERIOD * PULSE;
+        }
+        let first = n / 2 % 2;
+        // One of them ends so many steps before the end of the period or after it, from `EARLY` on.
+        sim.step(end - sim.step_no - WRITE - EARLY + place);
+        let seen = sim.frame(&OFFSETS, |sim| {
+            sim.write(OFFSET[first], value, 2);
+            // At once another register, with the other bits.
+            sim.write(6, 0xffff ^ value, 2);
+            sim.write(OFFSET[1 - first], value, 2);
+            sim.write(6, 0xffff ^ value, 2);
+            sim.step(18 * PERIOD * PULSE / 10);
+        });
+        let [new, old] = [value, 0xffff ^ value].map(|v| u64::from(v) + 1);
+        for (channel, pad) in OFFSETS.iter().enumerate() {
+            let mut edges: Vec<(u64, u8)> = Vec::new();
+            for (at, levels) in &seen {
+                if edges
+                    .last()
+                    .is_none_or(|(_, last)| *last != levels[channel])
+                {
+                    edges.push((*at, levels[channel]));
+                }
+            }
+            let lows: Vec<u64> = edges
+                .windows(2)
+                .skip(1)
+                .filter(|two| two[0].1 == 0)
+                .map(|two| (two[1].0 - two[0].0) / PULSE)
+                .collect();
+            let turn = lows.iter().position(|low| *low == new);
+            let right = turn.is_some_and(|turn| {
+                turn < 2
+                    && lows[..turn].iter().all(|low| *low == old)
+                    && lows[turn..].iter().all(|low| *low == new)
+            });
+            if !right {
+                faults.push(format!(
+                    "{pad}, {place} and {more}: low for {lows:?}, {old} to {new}"
+                ));
+            }
+        }
+    }
+    faults
+}
+
 /// A few captures, for `paused`.
 fn little(sim: &mut Sim) -> Faults {
     let mut faults = few(sim);
@@ -593,6 +910,11 @@ pub fn check(d: &Design) -> Result<(), String> {
     more.extend([CLOCK, CLOCK2]);
     driven(&start(d)?, &more, "gateware/third.v")?;
     let mut parts: Vec<(String, Part)> = vec![
+        // The longest first: the parts run side by side.
+        (
+            "coils that stay on".to_string(),
+            Box::new(|d| found(coils(&mut start(d)?))),
+        ),
         (
             "registers".to_string(),
             Box::new(|d| Ok(registers(&mut start(d)?))),
@@ -628,8 +950,16 @@ pub fn check(d: &Design) -> Result<(), String> {
         ("port of the PLL".to_string(), Box::new(pll_port)),
         ("configuration port".to_string(), Box::new(port_stays)),
         (
-            "offsets".to_string(),
-            Box::new(|d| Ok(offsets(&mut start(d)?))),
+            "input stages before a write".to_string(),
+            Box::new(|d| found(safe(d))),
+        ),
+        (
+            "input stages at the same time".to_string(),
+            Box::new(|d| found(meeting(d))),
+        ),
+        (
+            "input stages".to_string(),
+            Box::new(|d| found(stages(&mut start(d)?))),
         ),
         (
             "pads that stay low".to_string(),
@@ -661,10 +991,24 @@ pub fn check(d: &Design) -> Result<(), String> {
             Box::new(move |d| Ok(waits(&mut start(d)?, wait))),
         ));
     }
-    for (n, pads) in STAGES.iter().enumerate() {
+    for values in VALUES.chunks(3) {
         parts.push((
-            format!("input stage {}", n + 1),
-            Box::new(move |d| stage(d, pads, SAFE)),
+            format!("offsets, {:04x} and on", values[0]),
+            Box::new(move |d| Ok(offsets(&mut start(d)?, values))),
+        ));
+    }
+    // Every 16 ns around the end of the period, where the value is taken, and wider apart elsewhere.
+    let places: Vec<(u64, usize)> = (0..2560)
+        .step_by(320)
+        .chain((2560..=2696).step_by(8))
+        .chain((2720..3100).step_by(64))
+        .flat_map(|place| [(place, 0), (place, 1)])
+        .collect();
+    let places: Vec<Vec<(u64, usize)>> = places.chunks(18).map(<[_]>::to_vec).collect();
+    for (n, places) in places.into_iter().enumerate() {
+        parts.push((
+            format!("offsets at the end of a period, {}", n + 1),
+            Box::new(move |d| Ok(closing(&mut start(d)?, &places))),
         ));
     }
     run_parts(d, &parts)

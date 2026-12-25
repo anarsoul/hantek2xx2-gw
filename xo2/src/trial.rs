@@ -20,9 +20,9 @@ const MEMORY: u8 = 0x10;
 const STEP: u8 = 0x18;
 const LOW: u8 = 0x0a;
 /// The steps of the simulation in a clock of 250 MHz.
-const CLOCK: u64 = 2;
+pub(crate) const CLOCK: u64 = 2;
 /// The clocks of a period of the pulse train.
-const PERIOD: u64 = 65536;
+pub(crate) const PERIOD: u64 = 65536;
 
 /// The steps of the phase that are tried, each with a change to another one.
 const STEPS: [u32; 9] = [
@@ -37,7 +37,7 @@ const STEPS: [u32; 9] = [
     0xf0f0f0f1,
 ];
 /// The values of the pulse train that are tried, each after the one before it.
-const VALUES: [u32; 18] = [
+pub(crate) const VALUES: [u32; 18] = [
     0, 1, 2, 5, 6, 7, 8, 15, 16, 255, 0x1234, 0xfff8, 0xfff9, 0xfffe, 0xffff, 0x7fff, 0x8000, 0,
 ];
 
@@ -259,8 +259,8 @@ fn ramp(sim: &mut Sim, step: u32) -> Faults {
 }
 
 /// The pulse train with `value`, after `last`: low for the value plus one clocks, high for the rest.
-fn pulses(sim: &mut Sim, last: u32, value: u32) -> Faults {
-    let what = format!("pulse train {value:04x} after {last:04x}");
+pub(crate) fn pulses(sim: &mut Sim, (pad, register): (&str, u8), last: u32, value: u32) -> Faults {
+    let what = format!("{pad}: pulse train {value:04x} after {last:04x}");
     let mut faults = Faults::new();
     // The rest of a period and a whole one after it, and a little. After a level that was low all the
     // time the first low is not seen to begin: a period more.
@@ -269,8 +269,9 @@ fn pulses(sim: &mut Sim, last: u32, value: u32) -> Faults {
     } else {
         21
     };
-    let seen = sim.frame(&[PULSES], |sim| {
-        sim.write(LOW, value, 2);
+    let seen = sim.frame(&[pad], |sim| {
+        sim.write(register, value, 2);
+        sim.write(register, value, 2);
         sim.step(PERIOD * CLOCK * tenths / 10);
     });
     // The level and the clocks of each part, and whether its end was seen; the start of the first was not.
@@ -354,9 +355,9 @@ fn parts() -> Vec<(String, Part)> {
         let check = move |d: &Design| {
             let mut sim = start(d)?;
             // From the value 0 of the start to the first.
-            let mut faults = pulses(&mut sim, 0, values[0]);
+            let mut faults = pulses(&mut sim, (PULSES, LOW), 0, values[0]);
             for pair in values.windows(2) {
-                faults.extend(pulses(&mut sim, pair[0], pair[1]));
+                faults.extend(pulses(&mut sim, (PULSES, LOW), pair[0], pair[1]));
             }
             Ok(faults)
         };
