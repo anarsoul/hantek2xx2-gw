@@ -1454,9 +1454,18 @@ pub fn check(d: &Design) -> Result<(), String> {
             Box::new(move |d| Ok(starts(&mut start(d)?, clock))),
         ));
     }
-    for (n, (clock, count)) in [(3, 40), (3, 40), (3, 40), (4, 40), (49, 8), (63, 6)]
-        .into_iter()
-        .enumerate()
+    for (n, (clock, count)) in [
+        (3, 40),
+        (3, 40),
+        (3, 40),
+        (4, 40),
+        (6, 30),
+        (12, 20),
+        (49, 8),
+        (63, 6),
+    ]
+    .into_iter()
+    .enumerate()
     {
         parts.push((
             format!("triggers on random signals {}, c8 07 {clock}", n + 1),
