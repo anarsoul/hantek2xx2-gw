@@ -52,6 +52,7 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
 - `third.rs`: `check`, whether the configuration made of `gateware/third.v` does what it should so far:
   the clocks of the ADC with each divider that `c8 07` writes and each value of register `0e`;
   the status and the addresses after captures in every mode, with many counts and dividers, round the ring and at four speeds of the clock;
+  every sample and the place of the edge in captures of random signals with random settings, against the rules of Hantek's comparator;
   a start from every state, reads while a roll runs, and registers written in part or twice;
   the wait of an auto sweep;
   the frames of the input stages for every byte, the coils of the relays when nobody takes them back, and the offsets, also when they are written at the end of a period;

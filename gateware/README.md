@@ -12,8 +12,8 @@ Started on 2026-12-23.
   It does not drive the input stages, see "The first design".
 - `first.v`, `first.lpf`: the first design to load into a scope, see "The first design".
 - `second.v`, `second.lpf`: a capture of channel 1 without a trigger, see "The second design".
-- `third.v`, `third.lpf`: the beginning of the acquisition for the firmware, see "The third design".
-- `capture.v`: the part of the third design that is on the clock of the capture.
+- `third.v`, `third.lpf`: the acquisition for the firmware, see "The third design".
+- `capture.v`: the capture of the third design, with its trigger and the ring of samples.
 - `board.v`: the input stages and the offsets of the third design.
 - `spi.v`: the EFB with its SPI slave and the framing of the registers, used by all four, and for the third the divider of CLKOS, `c8 07`.
 - `nextpnr-efb.patch`: what nextpnr lacks for the EFB, see below.
@@ -41,7 +41,7 @@ and `xo2 run` or `xo2 trial` on `trial2.config`.
 
     gateware/test.sh prjtrellis-db 1 2 3 4 5 6
 
-builds the four designs with each of these values of `--seed`, four at a time (7 minutes for these six with 12 processors), and ends with 1 if a clock does not pass or `xo2 trial`, `xo2 first`, `xo2 second` or `xo2 third` finds a fault.
+builds the four designs with each of these values of `--seed`, four at a time (10 minutes for these six with 12 processors), and ends with 1 if a clock does not pass or `xo2 trial`, `xo2 first`, `xo2 second` or `xo2 third` finds a fault.
 `DESIGNS=first` builds only that one, and `JOBS` sets how many are built at a time.
 The bitstream of `first` with the seed 1 is `target/gateware/first-1.bit`.
 `NEXTPNR` names nextpnr if it is not in the `PATH`, and `CHIPDB` its file `chipdb-LCMXO2-1200.bin` if it does not find that.
@@ -204,10 +204,13 @@ Seen on the same 2C72 (2026-12-24) with the design of the commit `5126341`, load
 ## The third design
 
 `third.v` is to become the acquisition that the firmware works with in place of Hantek's design.
-So far it has the clock of the capture, the input stages, the offsets, and the states, the counts and the addresses of a capture, but no samples and no trigger on an edge.
+It has the clock of the capture, the input stages, the offsets, and the capture with its trigger.
+It has no test signal yet, no generator, and not the largest and smallest codes, register `0c`.
 All below is from `xo2/`, with six values of `--seed`; it was not loaded into a scope.
-The clock of the capture, which has to pass at 125 MHz, reaches 139 to 157 MHz, that of the offsets, 250 MHz, 292 to 331 MHz, and that of the registers, 62.5 MHz, 94 to 109 MHz.
-It has 826 of the 1280 flip-flops and 769 of the 1280 LUTs.
+The clock of the capture, which has to pass at 125 MHz, reaches 141 to 156 MHz, that of the offsets, 250 MHz, 295 to 333 MHz, and that of the registers, 62.5 MHz, 95 to 103 MHz.
+It has 885 of the 1280 flip-flops, 975 of the 1280 LUTs and 6 of the 7 block RAMs.
+The placer of nextpnr is told to look more at the delays, `--placer-heap-timingweight 25 --placer-heap-critexp 3`:
+of eight seeds the slowest had 134 MHz with that and 125 MHz without it.
 
 - **`c8 07`** writes the divider of CLKOS less one, as in Hantek's design: CLKOS is 500 MHz / 4 when the design is loaded, and 500 MHz / 5 after `c8 07 04`.
 - Only 3 to 63 are taken.
@@ -220,9 +223,10 @@ It has 826 of the 1280 flip-flops and 769 of the 1280 LUTs.
 - **[G]** That the PLL of a scope takes the divider from this design as from Hantek's was not tried.
 - **Register `05`** reads `47 57 03 00 00 00 f3 00`.
 - **The registers** that it has, written and read, are listed at the top of `third.v`; every other register reads 0.
-  They are Hantek's, except `13`: written, it is the wait of an auto sweep for its trigger, in periods of 1.05 ms;
+  They are Hantek's, except `16`, below, and `13`: written, it is the wait of an auto sweep for its trigger, in periods of 1.05 ms;
   read, it is the address of the sample of the trigger in bytes, which has the bit that register `01` lacks with one channel.
 - **The clocks of the ADC**, `PR5A` and `PT9B`, are half a period apart, and each runs only if register `0e` asks for its half. nextpnr has no way from a global net to a pad, so each goes through a LUT.
+  The switches that put a channel on both halves, `PL3B` and `PT9A`, are bits 4 and 5 of register `0e`; with both bits neither is on.
 - **A start** is taken in every state, and begins the divider of the samples anew.
   From the write of register `17` on the status is not that of the capture before: `04`, or `00` for a roll, until the capture has heard it.
 - **The divider of the samples**, register `0f`, counts with all its 32 bits.
@@ -238,7 +242,17 @@ It has 826 of the 1280 flip-flops and 769 of the 1280 LUTs.
 - **The offsets**, registers `0a` and `0c`, have all 16 bits at 250 MHz, as Hantek's: 3815 Hz, low for the value plus one clocks of 4 ns.
   They are in the middle, `7fff`, until the first write, and a new value begins with a period.
 - **With one channel** a sample is a byte, and the capture ends with a whole pair: one sample more is taken if it has to be.
-- **What triggers** so far is bit 2 of register `02`, and the end of the wait of an auto sweep.
+- **The ring** has the order of Hantek's: channel 1 at the even addresses with both channels on, and with the interleaved sampling the half of channel 2 there, whichever channel it samples.
+  Nothing is written after the last sample.
+- **The trigger** is the comparator of Hantek's design, with its three thresholds and its memory, at every clock.
+  With the interleaved sampling it looks at the half that bit 0 of register `02` names, as Hantek's.
+  Bit 0 of the status is clear from a start until an edge triggers.
+- **Registers `01` and `13` have the sample of the edge itself**:
+  without a divider the one with the code that made the comparator change, and with one the first that is taken from that code on.
+  The samples go through as many flip-flops as the comparator has.
+  Register `03` is the end of the samples after it, to the sample, but for the one more of an odd number with one channel.
+- **Register `16`** is for finding out on a device which edge of its clock suits each half of the ADC.
+  Bit 0 inverts the clock of the half of channel 1 and bit 2 that of the half of channel 2; bit 1 writes the pattern of the second design.
 
 **What crosses** between the clock of the registers and that of the capture, which have nothing to do with each other:
 
@@ -247,6 +261,10 @@ It has 826 of the 1280 flip-flops and 769 of the 1280 LUTs.
 - To the registers, a copy of the status and of all addresses, taken in one clock when the registers ask for it by a level.
   While a frame reads it stands still, so the bytes of one read are of one moment.
 - That the wait of an auto sweep is over, a level through a synchronizer.
+- The samples, through the block RAM.
+
+What stands still for long needs no flip-flops on its way: the logic between the bytes of a register and the capture has 40 ns or more, and nextpnr gives its delay as "Max delay".
+Look at that number after a change: it is 9 to 11 ns.
 
 An offset goes to the clock of 250 MHz at the end of a period, and does not change in the last 512 ns of one.
 

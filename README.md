@@ -4,7 +4,7 @@ Towards an open gateware for the FPGA of the Hantek 2C42, 2C72, 2D42 and 2D72 ha
 The open firmware for the processor of these scopes is [hantek2xx2-fw](https://github.com/anarsoul/hantek2xx2-fw), where this was started.
 
 There is no gateware for the scope here yet, only a trial that shows what the open tools can do and three designs to load into a scope:
-a first one that keeps the board quiet and does nothing else, a second one that takes a capture without a trigger, and a third one, only begun, which is to become the acquisition for the firmware.
+a first one that keeps the board quiet and does nothing else, a second one that takes a capture without a trigger, and a third one, not finished, which has the captures and the trigger that the firmware needs.
 `gateware/first.v` was loaded into the SRAM of a 2C72, by the firmware, and so was `gateware/second.v`; `gateware/third.v` was not.
 No program here writes to a device.
 

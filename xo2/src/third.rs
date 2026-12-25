@@ -1,13 +1,16 @@
 //! `xo2 third`: whether the third gateware for a scope, `gateware/third.v`, does what it does so far:
-//! the clock of the capture by `c8 07`, the states, the counts and the addresses of a capture, the input
-//! stages with their relays, the offsets, and the version.
+//! the clock of the capture by `c8 07`, the captures with their samples and their trigger, the input stages
+//! with their relays, the offsets, and the version.
 //!
-//! No sample is written yet, so a capture is known by what the registers tell of it.
+//! The ADC is one that gives a new code to both halves right after each rising edge of CLKOS. The simulation
+//! knows no delays: which edge of its clocks is the right one for a scope is not told here.
 
 use crate::design::{Design, kind};
 use crate::first::{OFFSETS, SAFE, STAGES, driven, frames, quiet, writes};
+use crate::pins::ADC;
 use crate::run::start;
-use crate::sim::{CLKOS_DIVIDER, STEP_NS, Sim};
+use crate::second::{RING, differs, pattern, samples};
+use crate::sim::{CLKOS_DIVIDER, STEP_NS, Sig, Sim};
 use crate::trial::{
     CLOCK as PULSE, Faults, PERIOD, Part, VALUES, addresses, paused, port_stays, pulses, run_parts,
     same,
@@ -16,8 +19,10 @@ use crate::trial::{
 /// The clock of the ADC of channel 1, which is CLKOS, and that of the other half, half a period later.
 const CLOCK: &str = "PR5A";
 const CLOCK2: &str = "PT9B";
-/// The switches of a channel on both halves, the sync of the generator.
-const LOW: [&str; 3] = ["PL3B", "PT9A", "PR8C"];
+/// The sync of the generator.
+const LOW: [&str; 1] = ["PR8C"];
+/// The switches of a channel on both halves, channel 1 and 2.
+const JOIN: [&str; 2] = ["PL3B", "PT9A"];
 const VERSION: [u8; 8] = [0x47, 0x57, 0x03, 0, 0, 0, 0xf3, 0];
 /// The command for the divider of CLKOS.
 const DIVIDE: u8 = 0xc8;
@@ -32,15 +37,24 @@ const STATUS: u8 = 0x00;
 const TRIGGER_AT: u8 = 0x01;
 const TRIGGER: u8 = 0x02;
 const END: u8 = 0x03;
+const LEVELS: u8 = 0x03;
 const PRE: u8 = 0x06;
 const POST: u8 = 0x08;
 const MODE: u8 = 0x0e;
 const DIVIDER: u8 = 0x0f;
 const WAIT: u8 = 0x13;
+const TEST: u8 = 0x16;
 const START: u8 = 0x17;
 /// Bits of the register 02: the trigger is on channel 1, and a capture without a trigger.
 const SOURCE: u32 = 1;
 const FORCE: u32 = 4;
+/// No edge triggers, and the bits for the falling edge and for both.
+const NONE: u32 = 2;
+const FALLING: u32 = 8;
+const BOTH: u32 = 0x10;
+/// Bits of the register 16: the clock of the half 1 inverted, the pattern, the clock of the half 2.
+const INVERT: [u32; 2] = [1, 4];
+const PATTERN: u32 = 2;
 /// Bits of the register 17.
 const AUTO: u32 = 1;
 const ROLL: u32 = 2;
@@ -188,6 +202,47 @@ fn halves(sim: &mut Sim) -> Faults {
             faults.push(format!(
                 "0e {mode:02x}: the clocks are not half a period apart"
             ));
+        }
+    }
+    faults
+}
+
+/// The clocks of the ADC as register 16 inverts them, against CLKOS, and the switches by register 0e.
+fn switches(sim: &mut Sim) -> Faults {
+    let mut faults = Faults::new();
+    sim.write(MODE, 0x0d, 1);
+    for test in [0, INVERT[0], INVERT[1], INVERT[0] | INVERT[1], PATTERN, 0] {
+        sim.write(TEST, test, 1);
+        sim.step(100);
+        for _ in 0..8 {
+            let before = sim.clkos();
+            while sim.clkos() == before {
+                sim.step(1);
+            }
+            // Just after a rising edge of CLKOS.
+            let got = [sim.pad(CLOCK), sim.pad(CLOCK2)];
+            let want = [
+                u8::from(test & INVERT[0] == 0),
+                u8::from(test & INVERT[1] != 0),
+            ];
+            if got != want {
+                faults.push(format!(
+                    "16 {test:02x}: the clocks are {got:?} and not {want:?}"
+                ));
+            }
+        }
+    }
+    for (mode, want) in [
+        (0x15, [1, 0]),
+        (0x29, [0, 1]),
+        (0x3d, [0, 0]),
+        (0x0c, [0, 0]),
+    ] {
+        sim.write(MODE, mode, 1);
+        sim.step(100);
+        let got = JOIN.map(|pad| sim.pad(pad));
+        if got != want {
+            faults.push(format!("0e {mode:02x}: the switches are {got:?}"));
         }
     }
     faults
@@ -577,6 +632,349 @@ fn again(sim: &mut Sim) -> Faults {
     faults
 }
 
+/// Numbers that look random and are the same in every run: splitmix64.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self, below: u64) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut x = self.0;
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (x ^ (x >> 31)) % below
+    }
+}
+
+/// The codes of both halves of the ADC, by the clock, over and over again.
+type Codes = [Vec<u8>; 2];
+/// Clocks until the codes come again: no multiple of the length of the ring.
+const TURN: usize = 20011;
+
+/// A signal around `level`: a walk, noise, or a square wave with some noise.
+fn wave(random: &mut Random, level: u8) -> Vec<u8> {
+    // Down, up and down, for the comparator to have the same state whatever was before.
+    let mut out = vec![0; 8];
+    out.extend([255; 8]);
+    out.extend([0; 8]);
+    let (kind, reach) = (random.next(3), 4 + random.next(60) as i64);
+    let half = 3 + random.next(400) as usize;
+    let middle = i64::from(level) + random.next(21) as i64 - 10;
+    let mut at = middle;
+    while out.len() < TURN {
+        at = match kind {
+            0 => (at + random.next(9) as i64 - 4).clamp(middle - reach, middle + reach),
+            1 => middle - reach + random.next(2 * reach as u64 + 1) as i64,
+            _ => {
+                let side = if out.len() / half % 2 == 0 {
+                    -reach
+                } else {
+                    reach
+                };
+                middle + side + random.next(7) as i64 - 3
+            }
+        };
+        out.push(at.clamp(0, 255) as u8);
+    }
+    out
+}
+
+/// The clocks at which the comparator changes as `edge` asks, by the rules of Hantek's: "The trigger" under
+/// "The acquisition in the configuration" in docs/fpga.md.
+fn edges(codes: &[u8], [low, level, high]: [u8; 3], edge: u32) -> Vec<bool> {
+    let (rising, falling) = match edge & (FALLING | BOTH) {
+        FALLING => (false, true),
+        BOTH => (true, true),
+        _ => (true, false),
+    };
+    let (mut up, mut armed) = (false, false);
+    let mut out = Vec::new();
+    // Twice, for the state at the beginning to be that after the last code.
+    for &code in codes.iter().chain(codes) {
+        let change = if up {
+            code < low || code < level && armed
+        } else {
+            code >= high || code >= level && armed
+        };
+        if change {
+            (up, armed) = (!up, false);
+        }
+        armed |= if up { code >= high } else { code < low };
+        out.push(edge & NONE == 0 && change && if up { rising } else { falling });
+    }
+    out.split_off(codes.len())
+}
+
+/// Puts the codes on the pads of the ADC, from the next rising edge of CLKOS on. Gives the number of that edge.
+fn give(sim: &mut Sim, codes: &Codes) -> u64 {
+    let pads: Vec<Sig> = ADC.iter().map(|name| sim.input_pad(name)).collect();
+    let (codes, from) = (codes.clone(), sim.clkos() + 1);
+    sim.feed = Some(Box::new(move |edge| {
+        let clock = (edge - from) as usize % TURN;
+        // The pads of the half 2 are from its bit 7 down.
+        let place = |n: usize| if n < 8 { (0, n) } else { (1, 15 - n) };
+        let level = |(half, bit): (usize, usize)| codes[half][clock] >> bit & 1;
+        pads.iter()
+            .enumerate()
+            .map(|(n, &pad)| (pad, level(place(n))))
+            .collect()
+    }));
+    from
+}
+
+/// A capture with a trigger on an edge.
+#[derive(Clone, Copy, Debug)]
+struct Aim {
+    shot: Shot,
+    edge: u32,
+    levels: [u8; 3],
+}
+
+impl Aim {
+    /// The bytes that a sample taken at a clock leaves in the ring.
+    fn bytes(self, codes: &Codes, clock: u64) -> Vec<u8> {
+        let [one, two] = [0, 1].map(|half: usize| codes[half][clock as usize % TURN]);
+        match self.shot.mode & 0x0d {
+            // The interleaved sampling: the half 2 is first, whichever channel it is.
+            mode if mode & 1 != 0 => vec![two, one],
+            0x0c => vec![one, two],
+            0x04 => vec![one],
+            _ => vec![two],
+        }
+    }
+
+    /// Takes the capture and says what is wrong with it.
+    fn take(self, sim: &mut Sim, codes: &Codes, random: &mut Random) -> Result<(), String> {
+        let shot = self.shot;
+        let every = u64::from(shot.divider) + 1;
+        shot.set(sim);
+        for _ in 0..2 {
+            let [low, level, high] = self.levels.map(u32::from);
+            sim.write(LEVELS, low | level << 8 | high << 16, 3);
+            sim.write(TRIGGER, shot.source | self.edge, 1);
+        }
+        let from = give(sim, codes);
+        clocks(sim, 60 + random.next(400));
+        sim.write(START, 0, 1);
+        let begin = sim.clkos() - from;
+        let longest = shot.clocks() + 2 * TURN as u64 + 4 * every;
+        let mut status = 0;
+        while status & 2 == 0 {
+            if sim.clkos() - from > begin + longest {
+                return Err(format!("not complete, status {status:02x}"));
+            }
+            clocks(sim, 100);
+            status = sim.read(STATUS, 1)[0];
+        }
+        // What comes after the end is not to be seen in it.
+        clocks(sim, 300);
+        let number = |bytes: Vec<u8>| u64::from(u16::from_le_bytes([bytes[0], bytes[1]]));
+        let [pairs, end, edge] = [TRIGGER_AT, END, WAIT].map(|r| number(sim.read(r, 2)));
+        if sim.read(STATUS, 1)[0] != status || pairs != edge / 2 {
+            return Err(format!("status {status:02x}, 01 {pairs}, 13 {edge}"));
+        }
+        let size = if shot.single() { 1 } else { 2 };
+        let ring = 2 * PAIRS;
+        let most = (sim.clkos() - from - begin) / every + 2;
+        let source = if shot.source == SOURCE { 0 } else { 1 };
+        let found = edges(&codes[source], self.levels, self.edge);
+        let is_edge = |clock: u64| found[clock as usize % TURN];
+        let odd = if size == 1 {
+            0
+        } else {
+            u64::from(shot.mode & 1 & shot.source)
+        };
+        let (pre, post) = (u64::from(shot.pre), u64::from(shot.post.max(1)));
+        // The bytes, but not more than some hundreds of the end of a long capture, now and then all of them.
+        let many = if random.next(8) == 0 { ring } else { 700 };
+        let mut held: Option<Vec<u8>> = None;
+        let mut why = "no sample is that of the trigger".to_string();
+        for sample in (pre..=most).filter(|sample| (sample * size + odd) % ring == edge) {
+            let total = ((sample + post) * size).next_multiple_of(2);
+            let full = if total / 2 >= PAIRS { ROUND } else { 0 };
+            if end != total / 2 % PAIRS || status != COMPLETE | 1 | full {
+                why = format!("sample {sample}: status {status:02x}, 03 {end}");
+                continue;
+            }
+            let count = total.min(ring).min(many);
+            let bytes = held.get_or_insert_with(|| {
+                samples(sim, ((total - count) % ring) as usize, count as usize)
+            });
+            // The clock of the first sample is known but for the time that the start takes.
+            for first in begin.saturating_sub(40)..begin + 20 {
+                let at = |n: u64| first + n * every;
+                let want = (total - count..total).map(|n| {
+                    let sample = n / size;
+                    self.bytes(codes, at(sample))[(n % size) as usize]
+                });
+                if !want.eq(bytes.iter().copied()) {
+                    continue;
+                }
+                // The first edge from the wait on is the one, and the sample the first that has it.
+                let trigger = at(sample);
+                let waiting = at(pre.saturating_sub(1)) + 7;
+                if !(trigger.saturating_sub(every - 1)..=trigger).any(is_edge) {
+                    why = format!("sample {sample}, clock {trigger}: no edge");
+                } else if (waiting..=trigger.saturating_sub(every)).any(is_edge) {
+                    why = format!("sample {sample}, clock {trigger}: not the first edge");
+                } else {
+                    return Ok(());
+                }
+            }
+            why = format!("sample {sample} of {total} bytes, no place fits: {why}");
+        }
+        Err(why)
+    }
+}
+
+/// Captures of random signals with random settings.
+fn aims(sim: &mut Sim, clock: u8, seed: u64, count: usize) -> Faults {
+    let mut faults = Faults::new();
+    let mut random = Random(seed);
+    sim.divide_clkos(clock);
+    for n in 0..count {
+        let level = random.next(256) as u8;
+        // The distances of the firmware, others, and none.
+        let [down, up] =
+            [0, 1].map(|_| [10, 10, random.next(40) as u8, 0][random.next(4) as usize]);
+        let levels = match random.next(6) {
+            0 => [0, level, 255],
+            _ => [level.saturating_sub(down), level, level.saturating_add(up)],
+        };
+        let codes = [0, 1].map(|_| wave(&mut random, level));
+        let counts = [0, 1, 2, 3, 63, 64, 100, 255, 256, 257, 511, 513];
+        let count = |random: &mut Random| match random.next(12) {
+            0 => 1000 + random.next(2500) as u32,
+            _ => counts[random.next(counts.len() as u64) as usize],
+        };
+        let aim = Aim {
+            shot: Shot {
+                mode: [0x04, 0x08, 0x0c, 0x05, 0x09, 0x15][n % 6],
+                divider: [0, 0, 1, 2, 3, 9, 30][random.next(7) as usize],
+                pre: count(&mut random),
+                post: count(&mut random),
+                source: random.next(2) as u32,
+            },
+            edge: [0, FALLING, BOTH, FALLING | BOTH][random.next(4) as usize],
+            levels,
+        };
+        // A signal that never passes has no trigger, which `untriggered` looks at.
+        let half = if aim.shot.source == SOURCE { 0 } else { 1 };
+        if !edges(&codes[half], levels, aim.edge).contains(&true) {
+            continue;
+        }
+        if let Err(e) = aim.take(sim, &codes, &mut random) {
+            faults.push(format!("c8 07 {clock}, {n}, {aim:x?}: {e}"));
+        }
+    }
+    faults
+}
+
+/// The longest captures, round the ring, read whole.
+fn whole_ring(sim: &mut Sim) -> Faults {
+    let mut faults = Faults::new();
+    let mut random = Random(77);
+    for (mode, pre, post) in [
+        (0x04, 3072, 3072),
+        (0x0c, 1536, 1536),
+        (0x0c, 3000, 3072),
+        (0x05, 40, 3500),
+        (0x08, 5000, 1143),
+        (0x04, 1, 6400),
+    ] {
+        let codes = [0, 1].map(|_| wave(&mut random, 128));
+        let shot = Shot {
+            mode,
+            pre,
+            post,
+            ..SHOT
+        };
+        let aim = Aim {
+            shot,
+            edge: BOTH,
+            levels: [118, 128, 138],
+        };
+        if !edges(&codes[0], aim.levels, BOTH).contains(&true) {
+            continue;
+        }
+        // 8 tries at most until all is read: `take` reads all now and then.
+        for _ in 0..3 {
+            if let Err(e) = aim.take(sim, &codes, &mut random) {
+                faults.push(format!("{aim:x?}: {e}"));
+            }
+        }
+    }
+    faults
+}
+
+/// No trigger where there is none: with bit 1 of register 02, and by an edge of the other channel. What
+/// triggers without an edge leaves bit 0 of the status clear.
+fn untriggered(sim: &mut Sim) -> Faults {
+    let mut faults = Faults::new();
+    // Channel 1 goes up and down, and channel 2 stands still.
+    let square = |n: usize| if n / 50 % 2 == 0 { 100 } else { 160 };
+    let codes = [(0..TURN).map(square).collect(), vec![90; TURN]];
+    SHOT.set(sim);
+    give(sim, &codes);
+    for (control, want) in [
+        (SOURCE, 0x13),
+        (0, 0x28),
+        (SOURCE | NONE, 0x28),
+        (SOURCE | FALLING, 0x13),
+        (SOURCE | FALLING | NONE, 0x28),
+        (FORCE, 0x12),
+        (SOURCE | NONE | FORCE, 0x12),
+    ] {
+        sim.write(TRIGGER, control, 1);
+        clocks(sim, 200);
+        sim.write(START, 0, 1);
+        clocks(sim, 5000);
+        same(
+            &mut faults,
+            &format!("02 {control:02x}"),
+            &sim.read(STATUS, 1),
+            &[want],
+        );
+    }
+    faults
+}
+
+/// The pattern in the whole ring, and reads of it over the ends of the blocks and of the ring.
+fn patterns(sim: &mut Sim) -> Faults {
+    let mut faults = Faults::new();
+    sim.write(TEST, PATTERN, 1);
+    for mode in [0x0c, 0x04, 0x05] {
+        Shot {
+            mode,
+            pre: 3072,
+            post: 3080,
+            ..SHOT
+        }
+        .set(sim);
+        sim.write(START, 0, 1);
+        clocks(sim, 6500);
+        for (from, count) in [
+            (0, RING),
+            (1, 3),
+            (255, 4),
+            (2047, 2),
+            (2040, 20),
+            (4095, 3),
+            (6143, 6),
+            (6100, 100),
+        ] {
+            let got = samples(sim, from, count);
+            let want = (from..from + count).map(|n| pattern(n % RING));
+            differs(
+                &mut faults,
+                &format!("0e {mode:02x}, pattern from {from}"),
+                &got,
+                want,
+            );
+        }
+    }
+    faults
+}
+
 /// The bits of the coils of the relay in the byte of an input stage.
 const COILS: u8 = 0x09;
 /// What a stage gets for a byte that is written.
@@ -908,7 +1306,12 @@ fn little(sim: &mut Sim) -> Faults {
 pub fn check(d: &Design) -> Result<(), String> {
     let mut more = LOW.to_vec();
     more.extend([CLOCK, CLOCK2]);
-    driven(&start(d)?, &more, "gateware/third.v")?;
+    more.extend(JOIN);
+    let sim = start(d)?;
+    driven(&sim, &more, "gateware/third.v")?;
+    if let Some(pad) = ADC.iter().find(|pad| !sim.pads.contains_key(**pad)) {
+        return Err(format!("{pad} is not an input: not gateware/third.v"));
+    }
     let mut parts: Vec<(String, Part)> = vec![
         // The longest first: the parts run side by side.
         (
@@ -934,6 +1337,22 @@ pub fn check(d: &Design) -> Result<(), String> {
         (
             "clocks of the ADC".to_string(),
             Box::new(|d| Ok(halves(&mut start(d)?))),
+        ),
+        (
+            "clocks and switches of the ADC".to_string(),
+            Box::new(|d| Ok(switches(&mut start(d)?))),
+        ),
+        (
+            "samples of the longest captures".to_string(),
+            Box::new(|d| Ok(whole_ring(&mut start(d)?))),
+        ),
+        (
+            "captures without an edge".to_string(),
+            Box::new(|d| Ok(untriggered(&mut start(d)?))),
+        ),
+        (
+            "samples of the pattern".to_string(),
+            Box::new(|d| Ok(patterns(&mut start(d)?))),
         ),
         (
             "captures round the ring".to_string(),
@@ -979,6 +1398,15 @@ pub fn check(d: &Design) -> Result<(), String> {
         parts.push((
             format!("starts, c8 07 {clock}"),
             Box::new(move |d| Ok(starts(&mut start(d)?, clock))),
+        ));
+    }
+    for (n, (clock, count)) in [(3, 40), (3, 40), (3, 40), (4, 40), (49, 8), (63, 6)]
+        .into_iter()
+        .enumerate()
+    {
+        parts.push((
+            format!("triggers on random signals {}, c8 07 {clock}", n + 1),
+            Box::new(move |d| Ok(aims(&mut start(d)?, clock, n as u64, count))),
         ));
     }
     parts.push((

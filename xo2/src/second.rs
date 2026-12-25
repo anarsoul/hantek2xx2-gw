@@ -31,7 +31,7 @@ const DC: u8 = 0x90;
 const TAKING: u8 = 0x0c;
 const FULL: u8 = 0x32;
 /// Bytes of the ring.
-const RING: usize = 6144;
+pub(crate) const RING: usize = 6144;
 /// The steps of a clock of the capture, 8 ns.
 const SAMPLE: u64 = 8 / STEP_NS;
 /// The steps of a whole capture, and a little more.
@@ -62,19 +62,19 @@ fn convert(sim: &mut Sim, code: &mut usize, steps: u64) {
 }
 
 /// Reads `count` bytes of the ring from `address` on.
-fn samples(sim: &mut Sim, address: usize, count: usize) -> Vec<u8> {
+pub(crate) fn samples(sim: &mut Sim, address: usize, count: usize) -> Vec<u8> {
     let [low, high] = (address as u16).to_le_bytes();
     let head = [0xa4, 1, low, high, 0xa4, 1, 0xa4, 1];
     sim.spi(&head, count).split_off(head.len())
 }
 
 /// What the pattern has at an address of the ring.
-fn pattern(address: usize) -> u8 {
+pub(crate) fn pattern(address: usize) -> u8 {
     (address ^ address >> 8) as u8
 }
 
 /// The first byte of `got` that is not the one of `want`.
-fn differs(faults: &mut Faults, what: &str, got: &[u8], want: impl Iterator<Item = u8>) {
+pub(crate) fn differs(faults: &mut Faults, what: &str, got: &[u8], want: impl Iterator<Item = u8>) {
     let found = got
         .iter()
         .zip(want)
