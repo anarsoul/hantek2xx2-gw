@@ -55,7 +55,8 @@ jobs:
             bison build-essential cmake flex gawk libboost-dev \
             libboost-filesystem-dev libboost-iostreams-dev \
             libboost-program-options-dev libboost-system-dev \
-            libboost-thread-dev libeigen3-dev pkg-config python3-dev zlib1g-dev
+            libboost-thread-dev libeigen3-dev libfl-dev pkg-config python3-dev \
+            zlib1g-dev
 
       - name: Take the tools from the cache
         id: tools
