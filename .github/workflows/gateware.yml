@@ -125,6 +125,7 @@ jobs:
         with:
           name: logs
           path: |
+            target/tools/gateware-src/*.log
             target/gateware/*.log
             target/gateware/*.out
             target/gateware/*.json

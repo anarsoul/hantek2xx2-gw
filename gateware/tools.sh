@@ -32,6 +32,15 @@ yosys_sha256=ba567ea7fbb1287e996aef8f20fe902f6fd408593aa50cfaea8ae0c9015ab872
 prjtrellis=8e1feb3a8f8740962c409f85dc2e90bc2b178306
 nextpnr=3e606a971db9d47a1119f483910160dc09d7f8c3
 
+# The errors of a log, which others that run at the same time write to as well,
+# and its end.
+failed() {
+    grep -n -i -A 6 -E '(^|[^a-z_.-])error[: ]|\*\*\* |undefined reference|not found' "$src/$1.log" | head -n 80
+    echo "--- the end of $src/$1.log:"
+    tail -n 15 "$src/$1.log"
+    exit 1
+}
+
 # Whether the program is there in this version, and that it is from now on.
 there() { [ "$(cat "$prefix/share/gateware-tools/$1" 2> /dev/null)" = "$2" ]; }
 done_with() { echo "$2" > "$prefix/share/gateware-tools/$1"; }
@@ -57,9 +66,9 @@ if ! there yosys "$yosys"; then
     set -- PREFIX="$prefix" CONFIG=gcc ENABLE_TCL=0 ENABLE_READLINE=0 ENABLE_EDITLINE=0 \
         ENABLE_PLUGINS=0 ENABLE_ZLIB=0 ENABLE_PYOSYS=0
     make -C "$src/yosys" -j "$jobs" "$@" > "$src/yosys.log" 2>&1 \
-        || { tail -n 30 "$src/yosys.log"; exit 1; }
+        || failed yosys
     make -C "$src/yosys" "$@" install >> "$src/yosys.log" 2>&1 \
-        || { tail -n 30 "$src/yosys.log"; exit 1; }
+        || failed yosys
     done_with yosys "$yosys"
 fi
 
@@ -70,7 +79,7 @@ if ! there prjtrellis "$prjtrellis"; then
         -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
         && cmake --build "$src/trellis" -j "$jobs" \
         && cmake --install "$src/trellis"; } > "$src/trellis.log" 2>&1 \
-        || { tail -n 30 "$src/trellis.log"; exit 1; }
+        || failed trellis
     done_with prjtrellis "$prjtrellis"
 fi
 
@@ -86,7 +95,7 @@ if ! there nextpnr "$patched"; then
         -DBUILD_PYTHON=OFF -DBUILD_GUI=OFF -DBUILD_TESTS=OFF \
         && cmake --build "$src/build" -j "$jobs" \
         && cmake --install "$src/build"; } > "$src/nextpnr.log" 2>&1 \
-        || { tail -n 30 "$src/nextpnr.log"; exit 1; }
+        || failed nextpnr
     done_with nextpnr "$patched"
 fi
 
