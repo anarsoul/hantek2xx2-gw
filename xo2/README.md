@@ -50,7 +50,11 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
 - `second.rs`: `check`, whether the configuration made of `gateware/second.v` does what it should:
   the captures of a ramp that the ADC gives by the clock on its pad, those of the pattern, the clock of the ADC, the offsets, what bit 2 of register 16 gives the input stages, and with `first.rs` the input stages and the pads that stay low.
 - `third.rs`: `check`, whether the configuration made of `gateware/third.v` does what it should so far:
-  the clock of the capture on the pad of the ADC with each divider that `c8 07` writes, that no other register of the EFB can be written with `c8`, that the PLL has its port on (`PLL_USE_WB`), and with `first.rs` the offsets, the input stages and the pads that stay low.
+  the clocks of the ADC with each divider that `c8 07` writes and each value of register `0e`;
+  the status and the addresses after captures in every mode, with many counts and dividers, round the ring and at four speeds of the clock;
+  a start from every state, reads while a roll runs, and registers written in part or twice;
+  the wait of an auto sweep;
+  that no other register of the EFB can be written with `c8`, that the PLL has its port on (`PLL_USE_WB`), and with `first.rs` the offsets, the input stages and the pads that stay low.
 - `main.rs`: the command line, `xo2 trace`, `xo2 sim`, `xo2 cdc`, `xo2 select`, `xo2 capture`, `xo2 run`, `xo2 trial`, `xo2 first`, `xo2 second` and `xo2 third`.
 
 The first version was in Python (`tools/xo2trace.py`, `tools/xo2sim.py`).

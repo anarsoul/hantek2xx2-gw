@@ -17,9 +17,10 @@ endmodule
 //   write: a8, register, 1 to 4 bytes; read: a0, register, a byte that is ignored, then the bytes;
 //   read samples: a4, 01, address low, address high, 4 bytes that are ignored, then the samples;
 //   with DIVIDER: c8, 07, the divider of CLKOS less one. The PLL has to have PLL_USE_WB ENABLED: its
-//   port is on the EFB by fixed wires, which are not in the netlist. Only 3 to 127 are taken: below 3
-//   CLKOS is faster than the 125 MHz that the design is made for, and the divider ends at 128. After
-//   c8 no other register is taken, unlike in Hantek's design, which writes any one of the EFB.
+//   port is on the EFB by fixed wires, which are not in the netlist. Only 3 to 63 are taken: below 3
+//   CLKOS is faster than the 125 MHz that the design is made for, and above 63 too slow for what crosses
+//   to it, see capture.v. After c8 no other register is taken, unlike in Hantek's design, which writes
+//   any one of the EFB.
 // The EFB takes SPITXDR as a byte starts, but for the high bit, which is out since the byte before,
 // and sets TRDY then. So SPITXDR is written only while TRDY is set, in byte k for byte k + 1, and is
 // full from then to the start of that byte: with a write in the pause between two bytes a 2C72 got
@@ -34,6 +35,7 @@ module spi_registers #(parameter DIVIDER = 0) (input clk, input cs,
   output reg [6:0] at,             // the register and the place of the byte in it
   output reg put,                  // rx is a byte written to `at`
   output reg fetch,                // the frame reads samples
+  output idle,                     // the chip select is high, seen two clocks later
   output taken,                    // a clock for each byte: n is one more than its number, rx is the byte,
                                    // and `answer` is taken for the byte two after it
   input [7:0] answer);             // the byte to send, two clocks after n and register changed
@@ -54,6 +56,7 @@ module spi_registers #(parameter DIVIDER = 0) (input clk, input cs,
   // is still on its way through the EFB then.
   reg [2:0] css = 3'b111; always @(posedge clk) css <= {css[1:0], cs};
   wire begins = css[2] && !css[1];
+  assign idle = css[1];
 
   localparam INIT = 0, POLL = 1, RX = 2, TAKE = 3, ADDRESS = 4, LOOK = 5, TX = 6, DIVIDE = 7;
   reg [2:0] state = INIT; reg gap = 0;
@@ -75,7 +78,7 @@ module spi_registers #(parameter DIVIDER = 0) (input clk, input cs,
       end
       ADDRESS: begin               // n: one more
         if (!put) at <= {register[4:0], place};
-        divide <= clocks && n == 3 && register == 8'h07 && !rx[7] && (rx[6:2] != 0 || rx[1:0] == 3);
+        divide <= clocks && n == 3 && register == 8'h07 && rx[7:6] == 0 && (rx[5:2] != 0 || rx[1:0] == 3);
         state <= LOOK;
       end
       LOOK: begin

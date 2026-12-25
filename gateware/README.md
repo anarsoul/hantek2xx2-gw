@@ -13,6 +13,7 @@ Started on 2026-12-23.
 - `first.v`, `first.lpf`: the first design to load into a scope, see "The first design".
 - `second.v`, `second.lpf`: a capture of channel 1 without a trigger, see "The second design".
 - `third.v`, `third.lpf`: the beginning of the acquisition for the firmware, see "The third design".
+- `capture.v`: the part of the third design that is on the clock of the capture.
 - `spi.v`: the EFB with its SPI slave and the framing of the registers, used by all four, and for the third the divider of CLKOS, `c8 07`.
 - `nextpnr-efb.patch`: what nextpnr lacks for the EFB, see below.
 - `test.sh`: builds the four designs with the seeds that it is given and checks each result, see "Checking it".
@@ -39,7 +40,7 @@ and `xo2 run` or `xo2 trial` on `trial2.config`.
 
     gateware/test.sh prjtrellis-db 1 2 3 4 5 6
 
-builds the four designs with each of these values of `--seed`, four at a time (100 s for these six with `JOBS=6`), and ends with 1 if a clock does not pass or `xo2 trial`, `xo2 first`, `xo2 second` or `xo2 third` finds a fault.
+builds the four designs with each of these values of `--seed`, four at a time (4 minutes for these six with `JOBS=6` and 12 processors), and ends with 1 if a clock does not pass or `xo2 trial`, `xo2 first`, `xo2 second` or `xo2 third` finds a fault.
 `DESIGNS=first` builds only that one, and `JOBS` sets how many are built at a time.
 The bitstream of `first` with the seed 1 is `target/gateware/first-1.bit`.
 `NEXTPNR` names nextpnr if it is not in the `PATH`, and `CHIPDB` its file `chipdb-LCMXO2-1200.bin` if it does not find that.
@@ -202,20 +203,42 @@ Seen on the same 2C72 (2026-12-24) with the design of the commit `5126341`, load
 ## The third design
 
 `third.v` is to become the acquisition that the firmware works with in place of Hantek's design.
-So far it has the clock of the capture and is quiet otherwise, as the first design.
+So far it has the clock of the capture, and the states, the counts and the addresses of a capture, but no samples and no trigger on an edge.
+It is quiet otherwise, as the first design.
 All below is from `xo2/`, with six values of `--seed`; it was not loaded into a scope.
-Its clock of 62.5 MHz reaches 139 to 160 MHz.
+The clock of the capture, which has to pass at 125 MHz, reaches 143 to 153 MHz, and that of the registers, 62.5 MHz, 89 to 102 MHz.
 
 - **`c8 07`** writes the divider of CLKOS less one, as in Hantek's design: CLKOS is 500 MHz / 4 when the design is loaded, and 500 MHz / 5 after `c8 07 04`.
-  The pad `PR5A`, the clock of the ADC of channel 1, has CLKOS all the time.
-- Only 3 to 127 are taken.
-  Below 3 CLKOS is faster than the 125 MHz that nextpnr checks, and the largest divider of the PLL is 128.
+- Only 3 to 63 are taken.
+  Below 3 CLKOS is faster than the 125 MHz that nextpnr checks.
+  Above 63, slower than 7.8 MHz, a register could be written again before the capture has taken it, see "What crosses" below.
 - After `c8` no register but `07` is taken: Hantek's design writes any register of the EFB, those of the flash too.
 - **The port of the PLL needs one setting**, `PLL_USE_WB` `ENABLED`, as in Hantek's configuration.
   By the database the wires between the EFB and the PLL are fixed and have no bits, so they are not in `spi.v`.
   With the pins of both in the netlist nextpnr takes the writes, and stops at the data that the PLL gives back.
 - **[G]** That the PLL of a scope takes the divider from this design as from Hantek's was not tried.
-- **Register `05`** reads `47 57 03 00 00 00 f3 00`, and every other register 0.
+- **Register `05`** reads `47 57 03 00 00 00 f3 00`.
+- **The registers** that it has, written and read, are listed at the top of `third.v`; every other register reads 0.
+  They are Hantek's, except `13`: written, it is the wait of an auto sweep for its trigger, in periods of 1.05 ms;
+  read, it is the address of the sample of the trigger in bytes, which has the bit that register `01` lacks with one channel.
+- **The clocks of the ADC**, `PR5A` and `PT9B`, are half a period apart, and each runs only if register `0e` asks for its half. nextpnr has no way from a global net to a pad, so each goes through a LUT.
+- **A start** is taken in every state, and begins the divider of the samples anew.
+  From the write of register `17` on the status is not that of the capture before: `04`, or `00` for a roll, until the capture has heard it.
+- **The divider of the samples**, register `0f`, counts with all its 32 bits.
+  Written again with the same value, as the firmware does, it goes on as it was.
+- **With one channel** a sample is a byte, and the capture ends with a whole pair: one sample more is taken if it has to be.
+- **What triggers** so far is bit 2 of register `02`, and the end of the wait of an auto sweep.
+
+**What crosses** between the clock of the registers and that of the capture, which have nothing to do with each other:
+
+- To the capture, a register as a whole: its number and its bytes stand still, and a level that changes after the last byte goes through a synchronizer.
+  The capture has taken the register 6 of its clocks later at the latest, 0.8 µs at 7.8 MHz; the first byte of the next write is there after 1.3 µs or more.
+- To the registers, a copy of the status and of all addresses, taken in one clock when the registers ask for it by a level.
+  While a frame reads it stands still, so the bytes of one read are of one moment.
+- That the wait of an auto sweep is over, a level through a synchronizer.
+
+The long counters are split in two or more: the low byte counts at every clock, and the rest some clocks after it, when it goes round.
+In one piece, with the choice of a new value behind the carry chain, they were the slowest paths, and the clock passed with some of the seeds only.
 
 ## Loading the first design over JTAG
 

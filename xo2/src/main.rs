@@ -55,7 +55,9 @@ Follows and runs a decoded configuration of the MachXO2-1200 of the scope.
                 of channel 1 and of the pattern, the clock of the ADC, the
                 offsets, and what the first has too.
   third         Check the configuration made of gateware/third.v: the clock of
-                the capture and its divider, and what the first has too.
+                the capture and its divider, the states, the counts and the
+                addresses of captures without a trigger on an edge, and what
+                the first has too.
 
   STEP          a003a0+4   Send these bytes, then read 4 more. Prints what came
                            back with the bytes sent, then the bytes read.

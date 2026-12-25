@@ -50,9 +50,16 @@ build() {
     "$xo2" "$design" "$name.config" --db "$db"
 }
 
+# The third has the acquisition in a file of its own.
+synthesize() {
+    design=$1
+    set -- "$here/spi.v" "$here/$design.v"
+    [ "$design" != third ] || set -- "$@" "$here/capture.v"
+    yosys -q -p "synth_lattice -family xo2 -top top -json $out/$design.json" "$@"
+}
+
 for design in $designs; do
-    yosys -q -p "synth_lattice -family xo2 -top top -json $out/$design.json" \
-        "$here/spi.v" "$here/$design.v"
+    synthesize "$design"
 done
 
 failed=0

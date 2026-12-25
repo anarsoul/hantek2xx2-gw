@@ -11,14 +11,13 @@ In this order.
   - A start from any state, and counts of 16 bits before and after the trigger.
   - The comparator with its two thresholds and its memory, at every clock.
 
-  Otherwise:
-  - The divider takes a new value whole, and is reset for one clock, not until the next write.
-    A start resets it too.
+  `gateware/third.v` has the registers, the states, the counts, the addresses and the wait of the auto sweep:
+  "The third design" in [gateware/README.md](gateware/README.md).
+  The samples, the ring and the comparator are missing, and the relays, the offsets and the test signal.
+
+  Otherwise than Hantek's:
   - No write to the ring after the last sample.
-  - Register 01 has the sample of the edge itself, also with one channel, so that the trace does not jump by a sample.
-    That needs a bit more than the pairs that it counts: a register of its own, and the version in register 05 to tell.
-  - One wait of the auto sweep, in time, set by a register.
-  - The start crosses as a change of level, not as a pulse, so that it is heard at any clock.
+  - Registers 01 and 13 have the sample of the edge itself, so that the trace does not jump by a sample.
   - Each half of the ADC is taken at the edge of the clock that suits it, with registers in the pads.
     For channel 1 both edges do, by a level that stands still ("The second design" in [gateware/README.md](gateware/README.md));
     a fast signal and channel 2 are to be tried.
