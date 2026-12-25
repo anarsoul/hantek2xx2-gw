@@ -57,13 +57,13 @@ module top(input clk25, input cs, input [7:0] adc1, input [7:0] adc2,
 
   // The clocks of the ADC, half a period apart as Hantek's, each low while its half is not used. A LUT
   // each: nextpnr has no way from a global net to a pad, and does not know the registers of the pads.
-  // The places of the two beside their pads are given, with the same delay from the clock to the pad, 2.1 ns:
+  // The places of the two beside their pads are given, with the same delay from the clock to the pad, 1.9 ns:
   // where nextpnr put them itself they were up to 2.3 ns apart, which the interleaved sampling would show.
   wire on1, on2;
   reg turned1 = 0, turned2 = 0;    // bits 0 and 2 of register 16
-  (* BEL = "X20Y5/SLICEB.K1" *) LUT4 #(.INIT(16'h6060))  // (A ^ B) && C
+  (* BEL = "X20Y5/SLICEC.K1" *) LUT4 #(.INIT(16'h6060))  // (A ^ B) && C
     clock1(.A(sampling), .B(turned1), .C(on1), .D(1'b0), .Z(adc1_clk));
-  (* BEL = "X8Y2/SLICEC.K1" *) LUT4 #(.INIT(16'h9090))   // !(A ^ B) && C
+  (* BEL = "X8Y2/SLICEA.K1" *) LUT4 #(.INIT(16'h9090))   // !(A ^ B) && C
     clock2(.A(sampling), .B(turned2), .C(on2), .D(1'b0), .Z(adc2_clk));
 
   // A register that is written: its bytes come into `word`, one after another, and with the last one
@@ -141,7 +141,10 @@ module top(input clk25, input cs, input [7:0] adc1, input [7:0] adc2,
   end
   assign drive_n = running ? 1'b0 : 1'bz;
   assign fitted = running ? 1'b0 : 1'bz;
-  LUT4 #(.INIT(16'h4444)) clock3(.A(clk125), .B(running), .C(1'b0), .D(1'b0), .Z(dac_clk));  // !A && B
+  // The place of its LUT is given, with 2.35 ns from the clock to the pad: the codes are there 1.6 to 3.5 ns after
+  // the clock with most seeds, so there is as much time before the edge as after it.
+  (* BEL = "X20Y9/SLICEB.K1" *) LUT4 #(.INIT(16'h4444))  // !A && B
+    clock3(.A(clk125), .B(running), .C(1'b0), .D(1'b0), .Z(dac_clk));
   generator generator(.clk(clk125), .sent(sent), .number(number), .word(word[30:0]),
     .wclk(clk), .write(taken && filling && address[0]), .at(address[9:1]), .value({upper, rx}),
     .dac(dac), .sync(sync));

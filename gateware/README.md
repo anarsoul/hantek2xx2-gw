@@ -208,8 +208,8 @@ It has the clock of the capture, the input stages, the offsets, the capture with
 It has not the largest and smallest codes, register `0c`, and the amplitude and the offset of the generator, registers `1c` and `1e`, are to be in the table that the firmware writes.
 The firmware does not do that yet, and the design with the generator was not loaded into a scope: `47 57 03 00`, the one before it, was.
 What is below is from `xo2/`, with seven values of `--seed`, but for "On a scope" at the end of this section.
-The clock of the capture, which has to pass at 125 MHz, reaches 138 to 158 MHz, that of the generator, 125 MHz too, 167 to 200 MHz, that of the offsets, 250 MHz, 253 to 332 MHz, and that of the registers, 62.5 MHz, 92 to 101 MHz.
-It has 857 of the 1280 flip-flops, 1044 of the 1280 LUTs and all 7 block RAMs.
+The clock of the capture, which has to pass at 125 MHz, reaches 130 to 156 MHz, that of the generator, 125 MHz too, 177 to 192 MHz, that of the offsets, 250 MHz, 273 to 332 MHz, and that of the registers, 62.5 MHz, 88 to 98 MHz.
+It has 870 of the 1280 flip-flops, 1050 of the 1280 LUTs and all 7 block RAMs.
 The placer of nextpnr is told to look more at the delays, `--placer-heap-timingweight 25 --placer-heap-critexp 3`:
 before the test signal was added, the slowest of eight seeds had 134 MHz with that and 125 MHz without it.
 
@@ -297,13 +297,26 @@ All of them are nextpnr's estimates.
 - With the interleaved sampling the two halves are to sample 4 ns apart, so what one clock takes longer to its pad than the other is an error of the time.
   With the LUTs of the clocks where nextpnr put them, that was 0.05 to 2.3 ns with 40 seeds.
   With places beside the pads, chosen for it, it was 0.01 ns with 23 of 30 seeds, and up to 1 ns with the others, where the router goes another way.
-  With the table of the generator added it is 0.28 to 0.98 ns with seven seeds: the places are to be looked at again.
+  The clock of the generator then changed the way to these LUTs, and it was 0.28 to 0.98 ns until other places were chosen:
+  with those it is 0.04 ns with 28 of 30 seeds, and 0.12 ns with the other two.
+  So look at this number after a clock is added or taken away.
   The halves of a 2C72 with Hantek's design were within 0.012 rad of each other ("7" in `docs/quirks.md`), which is 0.26 ns if it was so at 7.3 MHz, the highest frequency there.
 - The 8 bits of a half come to their flip-flops 0.6 to 2.1 ns apart.
   In the bitstream of the second design that took the right codes on a device at both edges of the clock it is 0.6 ns.
   How much room there is depends on the clock of the ADC: see "On a scope" below.
 
-**The seed for a scope was 10** for the design before it had the table of the generator, the commit `d0d460c`:
+**The delays to the DAC** `tools/adcdelay.py` prints too: how long the 12 bits stand still before and after the edge of the clock that takes them, of 8 ns.
+
+- The bits go through flip-flops behind the block RAM.
+  Straight from the block RAM, in the middle of the chip, a bit came up to 5.2 ns after it, and was there less than 1 ns before the edge.
+- The LUT of the clock has a place beside its pad with the longer one of the two ways from the global net, 2.35 ns to the pad.
+  The edge is in the middle of what the bits leave then: with 30 seeds they stand still for 1.2 to 3.5 ns before it and 3.0 to 3.9 ns after it.
+- **[G]** Which DAC the 2D models have is not known, so nor is what it needs; those of this speed need 1 to 2 ns before the edge and about as much after it.
+
+**The seed for a scope is 16**: 149 MHz for the capture, 180, 303 and 94 MHz for the others, 0.04 ns between the clocks of the ADC, the bits of its halves 0.74 and 0.80 ns apart, and the codes of the DAC still for 2.9 ns before the edge and 3.9 ns after it.
+Of 30 seeds 29 pass.
+It was not loaded into a scope yet.
+It was 10 for the design before it had the table of the generator, the commit `d0d460c`:
 146, 319 and 90 MHz, 0.01 ns between the clocks of the ADC, and the bits 1.23 and 0.79 ns apart.
 Of 30 seeds 27 passed; this one was chosen for its clocks and for the delays to the ADC together.
 

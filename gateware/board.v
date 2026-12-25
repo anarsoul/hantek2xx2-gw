@@ -131,7 +131,8 @@ endmodule
 // then can be of both, and until the last one is written the period is made of the old and the new table.
 module generator(input clk, input sent, input [4:0] number, input [30:0] word,
   input wclk, input write, input [8:0] at, input [15:0] value,
-  output [11:0] dac, output sync);
+  output reg [11:0] dac, output reg sync);
+  initial begin dac = 12'h7ff; sync = 0; end
   reg [2:0] heard = 0; reg came = 0, is = 0, load = 0;
   reg [31:1] step = 0, phase = 0; reg carry = 0;
   always @(posedge clk) begin
@@ -145,7 +146,8 @@ module generator(input clk, input sent, input [4:0] number, input [30:0] word,
   end
 
   // The block RAM with the register at its output, 1 ns from the clock to the data and not 5.2 ns, which yosys
-  // does not make by itself. All bits leave it together, for the pads. Written 18 bits wide, the 9 low bits
+  // does not make by itself. The flip-flops behind it are for the way to the pads, which is up to 3.5 ns longer for a
+  // bit than for another without them. Written 18 bits wide, the 9 low bits
   // of a word come out as the 9 high ones, and the other way round.
   wire [8:0] a = phase[31:23];
   wire [17:0] d = {2'd0, value}, q;
@@ -165,5 +167,5 @@ module generator(input clk, input sent, input [4:0] number, input [30:0] word,
     .ADR4(a[0]), .ADR5(a[1]), .ADR6(a[2]), .ADR7(a[3]), .ADR8(a[4]), .ADR9(a[5]), .ADR10(a[6]), .ADR11(a[7]), .ADR12(a[8]),
     .DO0(q[9]), .DO1(q[10]), .DO2(q[11]), .DO3(q[12]), .DO4(q[13]), .DO5(q[14]), .DO6(q[15]), .DO7(q[16]), .DO8(q[17]),
     .DO9(q[0]), .DO10(q[1]), .DO11(q[2]), .DO12(q[3]), .DO13(q[4]), .DO14(q[5]), .DO15(q[6]), .DO16(q[7]), .DO17(q[8]));
-  assign dac = q[15:4], sync = q[0];
+  always @(posedge clk) begin dac <= q[15:4]; sync <= q[0]; end
 endmodule

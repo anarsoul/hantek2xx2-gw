@@ -17,7 +17,7 @@ The firmware and the description of the hardware are in hantek2xx2-fw, <https://
 - `tools/xo2unpack.py`: decodes a bitstream into the `.config` text that `xo2` reads.
 - `gateware/test.sh DB SEED...`: builds the designs of `gateware/` with these seeds of nextpnr and checks the clocks and, with `xo2 trial`, `xo2 first`, `xo2 second` and `xo2 third`, what they do.
   See "Checking it" in `gateware/README.md`.
-- `tools/adcdelay.py`: the delays to the ADC and from it in a build of `gateware/third.v`, printed by `gateware/test.sh` too.
+- `tools/adcdelay.py`: the delays to the ADC and from it, and to the DAC, in a build of `gateware/third.v`, printed by `gateware/test.sh` too.
 - `tools/semlines.py`: the line breaks of Markdown, see below.
 
 CI (`.github/workflows/build.yml`) runs the formatter's check, clippy and the tests of `xo2/`, and `tools/semlines.py --check 400`.

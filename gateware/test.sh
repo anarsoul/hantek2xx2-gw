@@ -32,7 +32,7 @@ build() {
     shift 2
     # The placer looks more at the delays than it does by itself: of eight seeds the slowest had 134 MHz with
     # this and 125 MHz without it. The other designs have been loaded into a scope as they are.
-    # The delays of every wire are for those to the ADC, which nextpnr does not check.
+    # The delays of every wire are for those to the ADC and to the DAC, which nextpnr does not check.
     [ "$design" != third ] || set -- "$@" --placer-heap-timingweight 25 --placer-heap-critexp 3 --sdf "$name.sdf"
     # The speed grade of the FPGA, and no --timing-allow-fail: see AGENTS.md.
     if ! "${NEXTPNR:-nextpnr-himbaechel}" --device LCMXO2-1200HC-4TG100C \
