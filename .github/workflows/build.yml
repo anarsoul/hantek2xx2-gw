@@ -1,6 +1,5 @@
 # Checks xo2/ and the line breaks of the Markdown files. The gateware is
-# not built here: that takes a patched nextpnr and the database of
-# prjtrellis, see gateware/test.sh.
+# built by gateware.yml.
 name: Build
 
 on:

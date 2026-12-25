@@ -1,0 +1,154 @@
+# Builds the designs of gateware/ and checks them with gateware/test.sh. For a
+# tag, as v20261225, it makes a release with third.bit, which hantek2xx2-fw
+# takes from there.
+#
+# The tools are built from their sources by gateware/tools.sh, which takes up
+# to an hour here, and are kept in the cache: GitHub throws them away when they
+# were not used for a week.
+name: Gateware
+
+on:
+  push:
+    branches: [main]
+    tags: ["v[0-9]+"]
+    paths: &paths
+      - "gateware/**"
+      - "tools/**"
+      - "xo2/**"
+      - ".github/workflows/gateware.yml"
+      - "!**.md"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gateware-${{ github.ref }}
+  # The build of the tools is not thrown away for a new commit.
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Before the hour that the rest takes.
+      - name: Check the tag
+        if: github.ref_type == 'tag'
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "The tag is not on a commit of main"; exit 1; }
+
+      - name: Install the packages for the tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            bison build-essential cmake flex gawk libboost-dev \
+            libboost-filesystem-dev libboost-iostreams-dev \
+            libboost-program-options-dev libboost-system-dev \
+            libboost-thread-dev libeigen3-dev pkg-config python3-dev zlib1g-dev
+
+      - name: Take the tools from the cache
+        id: tools
+        uses: actions/cache/restore@v6
+        with:
+          path: target/tools
+          key: tools-ubuntu-24.04-${{ hashFiles('gateware/tools.sh', 'gateware/nextpnr-efb.patch') }}
+
+      - name: Build the tools
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: gateware/tools.sh target/tools
+
+      # Here and not at the end: a design that is wrong does not lose them.
+      - name: Keep the tools
+        if: steps.tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: target/tools
+          key: ${{ steps.tools.outputs.cache-primary-key }}
+
+      - name: Install the Rust toolchain
+        id: rust
+        working-directory: xo2
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      # With the seed for a scope, which is in the name in third.sha256.
+      - name: Build the third design and check it
+        run: |
+          read -r _ file < gateware/third.sha256
+          seed=${file#third-}
+          PATH="$PWD/target/tools/bin:$PATH" DESIGNS=third \
+            gateware/test.sh target/tools/share/trellis/database "${seed%.bit}"
+
+      # The one that is loaded into a scope is the one that was tried there.
+      - name: Compare its SHA-256
+        run: |
+          (cd target/gateware && sha256sum third-*.bit)
+          cd target/gateware
+          sha256sum --check ../../gateware/third.sha256
+
+      - name: Build the other designs and check them
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: |
+          PATH="$PWD/target/tools/bin:$PATH" DESIGNS="trial first second" \
+            gateware/test.sh target/tools/share/trellis/database 1
+
+      - name: Gather the files
+        run: |
+          mkdir release
+          read -r _ file < gateware/third.sha256
+          cp "target/gateware/$file" release/third.bit
+          cd release
+          sha256sum third.bit | tee third.bit.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: third
+          path: release/
+          if-no-files-found: error
+
+      # What nextpnr said, to look at a clock that does not pass or at a
+      # bitstream that is another one.
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: logs
+          path: |
+            target/gateware/*.log
+            target/gateware/*.out
+            target/gateware/*.json
+            target/gateware/*.bit
+          if-no-files-found: ignore
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: third
+          path: release
+
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd release && sha256sum --check third.bit.sha256)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes-file gateware/RELEASE.md release/third.bit release/third.bit.sha256

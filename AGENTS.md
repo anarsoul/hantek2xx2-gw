@@ -15,13 +15,16 @@ The firmware and the description of the hardware are in hantek2xx2-fw, <https://
 - `cd xo2 && cargo test && cargo clippy --all-targets && cargo fmt --check`.
 - `cd xo2 && cargo run --release -- --help`: the commands of `xo2`, see [xo2/README.md](xo2/README.md).
 - `tools/xo2unpack.py`: decodes a bitstream into the `.config` text that `xo2` reads.
+- `gateware/tools.sh FOLDER`: builds yosys, nextpnr and prjtrellis for it, in the versions that give the same bitstream as in CI.
 - `gateware/test.sh DB SEED...`: builds the designs of `gateware/` with these seeds of nextpnr and checks the clocks and, with `xo2 trial`, `xo2 first`, `xo2 second` and `xo2 third`, what they do.
   See "Checking it" in `gateware/README.md`.
 - `tools/adcdelay.py`: the delays to the ADC and from it, and to the DAC, in a build of `gateware/third.v`, printed by `gateware/test.sh` too.
 - `tools/semlines.py`: the line breaks of Markdown, see below.
 
 CI (`.github/workflows/build.yml`) runs the formatter's check, clippy and the tests of `xo2/`, and `tools/semlines.py --check 400`.
-It does not build the gateware: it has neither the patched nextpnr nor the database.
+`.github/workflows/gateware.yml` builds the gateware with the tools of `gateware/tools.sh` and runs `gateware/test.sh`;
+it compares the third design with `gateware/third.sha256`, and makes a release of it for a tag `v` and the date.
+Tag only what the user says: hantek2xx2-fw takes the bitstream for a scope from the release.
 
 ## Things that can brick a scope
 
@@ -83,6 +86,8 @@ Putting one back on an erased FPGA was never tried: treat an erase as the end of
   - The top of `xo2/src/sim.rs` when something more is modelled, or differently.
 - Comments refer to the documents by file and section name, those of hantek2xx2-fw too: keep the references in step when either side moves.
 - Keep `.github/workflows/build.yml` in step when a check or a program is added.
+- After a change of the third design or of the tools choose the seed for a scope again, and put it and the SHA-256 into `gateware/third.sha256`.
+  Keep `gateware/RELEASE.md`, the text of the releases, in step with what was tried on a scope.
 - Write plain technical English in what `xo2` prints and in the documents, as in the manual of an instrument:
   an idea a sentence, numbers with a unit and a space ("250 MHz"), and in an error what is wrong and what to do.
 - When a register, a pin or a clock of Hantek's design is found out, it goes into `docs/fpga.md` of hantek2xx2-fw.

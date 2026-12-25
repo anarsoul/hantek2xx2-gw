@@ -17,11 +17,20 @@ Started on 2026-12-23.
 - `board.v`: the input stages, the offsets and the test signal of the third design.
 - `spi.v`: the EFB with its SPI slave and the framing of the registers, used by all four, and for the third the divider of CLKOS, `c8 07`.
 - `nextpnr-efb.patch`: what nextpnr lacks for the EFB, see below.
+- `tools.sh`: builds yosys, nextpnr with that patch, and prjtrellis with its database, from the sources of fixed versions, see "Building it".
 - `test.sh`: builds the four designs with the seeds that it is given and checks each result, see "Checking it".
 
 ## Building it
 
-With yosys, nextpnr-himbaechel with the patch, and `ecppack` of prjtrellis with a database that has the MachXO2 (`--db`):
+`gateware/tools.sh target/tools` builds the tools into `target/tools`, once, in some two hours of a processor, and then
+
+    PATH=$PWD/target/tools/bin:$PATH gateware/test.sh target/tools/share/trellis/database 1
+
+builds the designs and checks them, see "Checking it".
+**The versions of the tools are fixed there**: with yosys 0.72 in place of 0.66 the netlist is another one, and with it what a seed gives.
+With the tools of `tools.sh` the third design with the seed 16 is the bitstream that was loaded into a 2C72, to the byte.
+
+By hand it is yosys, nextpnr-himbaechel with the patch, and `ecppack` of prjtrellis with a database that has the MachXO2 (`--db`):
 
     yosys -q -p "synth_lattice -family xo2 -top top -json trial.json" spi.v trial.v
     nextpnr-himbaechel --device LCMXO2-1200HC-4TG100C --json trial.json \
@@ -45,7 +54,10 @@ builds the four designs with each of these values of `--seed`, four at a time (1
 `DESIGNS=first` builds only that one, and `JOBS` sets how many are built at a time.
 The bitstream of `first` with the seed 1 is `target/gateware/first-1.bit`.
 `NEXTPNR` names nextpnr if it is not in the `PATH`, and `CHIPDB` its file `chipdb-LCMXO2-1200.bin` if it does not find that.
-CI does not run it: it has neither the patched nextpnr nor the database.
+CI runs it (`.github/workflows/gateware.yml`), the third design with the seed for a scope and the others with the seed 1, and checks the SHA-256 of the third against `gateware/third.sha256`.
+After a change of the design or of the tools that file is to have the new one, and the name in it the seed.
+For a tag as `v20261225`, on a commit of `main`, it makes a release with that bitstream as `third.bit` and the text of `gateware/RELEASE.md`;
+hantek2xx2-fw takes it from there.
 
 `xo2 trial` checks what is under "What was found" of the registers, the block RAM, the generator and the pulse train; the simulation knows no delays.
 `xo2 first` checks what is under "The first design", `xo2 second` what is under "The second design", and `xo2 third` what is under "The third design".
