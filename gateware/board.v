@@ -1,5 +1,5 @@
 // What third.v sends to the board when a register is written: the bytes of the input stages, registers 00
-// and 01, the offsets, registers 0a and 0c, and the test signal, register 18.
+// and 01, the offsets, registers 0a and 0c, and what the generator makes of register 18 and its table.
 
 // The input stages. A frame is as Hantek's, bit 7 first, 128 ns a bit, valid at the rising clock, the clock
 // low when the select goes up, and goes to a stage after each write of its register. Clock and data go
@@ -64,17 +64,17 @@ module stages(input clk, input [12:0] t, input beats,  // the time, and every 65
   end
 endmodule
 
-// What goes to 250 MHz: `load` tells for one clock that `word` is a new value of one of the registers, 0a, 0c
-// and 18 from bit 0 on. `sent` changes when a register has been written, `number` and `word` stand still from
+// What goes to 250 MHz: `load` tells for one clock that `word` is a new value of one of the registers, 0a and
+// 0c from bit 0 on. `sent` changes when a register has been written, `number` and `word` stand still from
 // before that until the next write 1.3 us later, and the value is taken some 30 ns after `sent`.
-module arrive(input clk250, input sent, input [4:0] number, output reg [2:0] load);
+module arrive(input clk250, input sent, input [4:0] number, output reg [1:0] load);
   initial load = 0;
-  reg [2:0] sync = 0, is = 0; reg came = 0;
+  reg [2:0] sync = 0; reg [1:0] is = 0; reg came = 0;
   always @(posedge clk250) begin
     sync <= {sync[1:0], sent};
     came <= sync[2] ^ sync[1];
-    is <= {number == 5'h18, number == 5'h0c, number == 5'h0a};
-    load <= is & {3{came}};
+    is <= {number == 5'h0c, number == 5'h0a};
+    load <= is & {2{came}};
   end
 endmodule
 
@@ -115,26 +115,55 @@ module offsets(input clk250, input [1:0] load, input [15:0] word, output reg [1:
   end endgenerate
 endmodule
 
-// The test signal, a square wave: the top bit of a phase of 32 bits, to which the word of register 18 is
-// added every 4 ns, so the frequency is that word times 250 MHz / 2^32. Low until the first write.
+// The generator: a phase, to which the frequency is added every 8 ns, reads a table of 512 words, one period, with
+// its top 9 bits. A word has the code of the DAC in bits 15 to 4 and the level of the test signal in bit 0. Until
+// the first write of the table all of it is the middle and low.
 //
-// The phase is that of trial.v, one LUT between two flip-flops: bit k is k clocks behind bit 0. The bits of
-// a new word are taken a byte at a time, a clock after each other, and not bit k after k clocks, which would
-// need 28 flip-flops more: so the phase jumps when the frequency changes, and one half of a period has
-// another length. The same word written again changes nothing.
-module square(input clk250, input load, input [31:0] word, output out);
-  reg [3:0] take = 0;              // a byte of the word each
-  always @(posedge clk250) take <= {take[2:0], load};
-  wire [32:0] carry; assign carry[0] = 1'b0;
-  genvar k;
-  generate for (k = 0; k < 32; k = k + 1) begin : phase
-    reg s = 0, p = 0, c = 0;
-    always @(posedge clk250) begin
-      if (take[k / 8]) s <= word[k];
-      p <= p ^ s ^ carry[k];
-      c <= (p & s) | (p & carry[k]) | (s & carry[k]);
-    end
-    assign carry[k + 1] = c;
-  end endgenerate
-  assign out = phase[31].p;
+// It runs at 125 MHz and not at 250 MHz as Hantek's: at the speed grade -4 the block RAM is made for a clock that is
+// high and low for 3.33 ns each, 150 MHz, which nextpnr does not check. Register 18 counts in 2^32 / 250 MHz as
+// Hantek's, so twice of it is added and its bit 31 does nothing.
+//
+// `word` and `number` stand still as for `arrive` above, and the value is taken some 40 ns after `sent`. The carry
+// into the high half comes a clock later, so where the frequency changes the phase is off by 2^-16 of a period at the
+// most, once; the same frequency written again changes nothing.
+//
+// The table is written on the clock of the registers, a word at a time, while it is read: a word that is read just
+// then can be of both, and until the last one is written the period is made of the old and the new table.
+module generator(input clk, input sent, input [4:0] number, input [30:0] word,
+  input wclk, input write, input [8:0] at, input [15:0] value,
+  output [11:0] dac, output sync);
+  reg [2:0] heard = 0; reg came = 0, is = 0, load = 0;
+  reg [31:1] step = 0, phase = 0; reg carry = 0;
+  always @(posedge clk) begin
+    heard <= {heard[1:0], sent};
+    came <= heard[2] ^ heard[1];
+    is <= number == 5'h18;
+    load <= is && came;
+    if (load) step <= word;
+    {carry, phase[15:1]} <= phase[15:1] + step[15:1];
+    phase[31:16] <= phase[31:16] + step[31:16] + carry;
+  end
+
+  // The block RAM with the register at its output, 1 ns from the clock to the data and not 5.2 ns, which yosys
+  // does not make by itself. All bits leave it together, for the pads. Written 18 bits wide, the 9 low bits
+  // of a word come out as the 9 high ones, and the other way round.
+  wire [8:0] a = phase[31:23];
+  wire [17:0] d = {2'd0, value}, q;
+  localparam [319:0] MIDDLE = {16{20'h07ff0}};
+  PDPW8KC #(.DATA_WIDTH_W(18), .DATA_WIDTH_R(18), .REGMODE("OUTREG"), .GSR("DISABLED"),
+    .INITVAL_00(MIDDLE), .INITVAL_01(MIDDLE), .INITVAL_02(MIDDLE), .INITVAL_03(MIDDLE), .INITVAL_04(MIDDLE), .INITVAL_05(MIDDLE), .INITVAL_06(MIDDLE), .INITVAL_07(MIDDLE),
+    .INITVAL_08(MIDDLE), .INITVAL_09(MIDDLE), .INITVAL_0A(MIDDLE), .INITVAL_0B(MIDDLE), .INITVAL_0C(MIDDLE), .INITVAL_0D(MIDDLE), .INITVAL_0E(MIDDLE), .INITVAL_0F(MIDDLE),
+    .INITVAL_10(MIDDLE), .INITVAL_11(MIDDLE), .INITVAL_12(MIDDLE), .INITVAL_13(MIDDLE), .INITVAL_14(MIDDLE), .INITVAL_15(MIDDLE), .INITVAL_16(MIDDLE), .INITVAL_17(MIDDLE),
+    .INITVAL_18(MIDDLE), .INITVAL_19(MIDDLE), .INITVAL_1A(MIDDLE), .INITVAL_1B(MIDDLE), .INITVAL_1C(MIDDLE), .INITVAL_1D(MIDDLE), .INITVAL_1E(MIDDLE), .INITVAL_1F(MIDDLE))
+    table_ram(.RST(1'b0),
+    .CLKW(wclk), .CEW(write), .CSW0(1'b0), .CSW1(1'b0), .CSW2(1'b0), .BE0(1'b1), .BE1(1'b1),
+    .ADW0(at[0]), .ADW1(at[1]), .ADW2(at[2]), .ADW3(at[3]), .ADW4(at[4]), .ADW5(at[5]), .ADW6(at[6]), .ADW7(at[7]), .ADW8(at[8]),
+    .DI0(d[0]), .DI1(d[1]), .DI2(d[2]), .DI3(d[3]), .DI4(d[4]), .DI5(d[5]), .DI6(d[6]), .DI7(d[7]), .DI8(d[8]),
+    .DI9(d[9]), .DI10(d[10]), .DI11(d[11]), .DI12(d[12]), .DI13(d[13]), .DI14(d[14]), .DI15(d[15]), .DI16(d[16]), .DI17(d[17]),
+    .CLKR(clk), .CER(1'b1), .OCER(1'b1), .CSR0(1'b0), .CSR1(1'b0), .CSR2(1'b0),
+    .ADR0(1'b0), .ADR1(1'b0), .ADR2(1'b0), .ADR3(1'b0),
+    .ADR4(a[0]), .ADR5(a[1]), .ADR6(a[2]), .ADR7(a[3]), .ADR8(a[4]), .ADR9(a[5]), .ADR10(a[6]), .ADR11(a[7]), .ADR12(a[8]),
+    .DO0(q[9]), .DO1(q[10]), .DO2(q[11]), .DO3(q[12]), .DO4(q[13]), .DO5(q[14]), .DO6(q[15]), .DO7(q[16]), .DO8(q[17]),
+    .DO9(q[0]), .DO10(q[1]), .DO11(q[2]), .DO12(q[3]), .DO13(q[4]), .DO14(q[5]), .DO15(q[6]), .DO16(q[7]), .DO17(q[8]));
+  assign dac = q[15:4], sync = q[0];
 endmodule

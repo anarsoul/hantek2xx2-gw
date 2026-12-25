@@ -1,19 +1,19 @@
 //! `xo2 third`: whether the third gateware for a scope, `gateware/third.v`, does what it does so far:
 //! the clock of the capture by `c8 07`, the captures with their samples and their trigger, the input stages
-//! with their relays, the offsets, the test signal, and the version.
+//! with their relays, the offsets, the generator with its table and the test signal, and the version.
 //!
 //! The ADC is one that gives a new code to both halves right after each rising edge of CLKOS. The simulation
 //! knows no delays: which edge of its clocks is the right one for a scope is not told here.
 
 use crate::design::{Design, kind};
 use crate::first::{OFFSETS, SAFE, STAGES, driven, frames, writes};
-use crate::pins::ADC;
-use crate::run::start;
+use crate::pins::{ADC, DAC};
+use crate::run::start as power_on;
 use crate::second::{RING, differs, pattern, samples};
 use crate::sim::{CLKOS_DIVIDER, STEP_NS, Sig, Sim};
 use crate::trial::{
-    CLOCK as PULSE, Faults, PERIOD, Part, VALUES, addresses, codes, paused, phases, port_stays,
-    run_parts, same,
+    CLOCK as PULSE, Faults, PERIOD, Part, VALUES, addresses, paused, phases, port_stays, run_parts,
+    same,
 };
 
 /// The clock of the ADC of channel 1, which is CLKOS, and that of the other half, half a period later.
@@ -21,9 +21,14 @@ const CLOCK: &str = "PR5A";
 const CLOCK2: &str = "PT9B";
 /// The test signal.
 const SYNC: &str = "PR8C";
+/// The clock of the DAC, what turns the output stage of the generator on, and the pad that goes low with it and
+/// tells whether there is a generator.
+const DAC_CLOCK: &str = "PR9C";
+const DRIVE: &str = "PR8A";
+const FITTED: &str = "PB9B";
 /// The switches of a channel on both halves, channel 1 and 2.
 const JOIN: [&str; 2] = ["PL3B", "PT9A"];
-const VERSION: [u8; 8] = [0x47, 0x57, 0x03, 0, 0, 0, 0xf3, 0];
+const VERSION: [u8; 8] = [0x47, 0x57, 0x03, 1, 0, 0, 0xf3, 0];
 /// The command for the divider of CLKOS.
 const DIVIDE: u8 = 0xc8;
 /// The divider less one as the design is configured, 125 MHz.
@@ -45,7 +50,14 @@ const DIVIDER: u8 = 0x0f;
 const WAIT: u8 = 0x13;
 const TEST: u8 = 0x16;
 const START: u8 = 0x17;
-const SQUARE: u8 = 0x18;
+const FREQUENCY: u8 = 0x18;
+/// The command for the wave table, and its words.
+const TABLE: u8 = 0x50;
+const WORDS: usize = 512;
+/// The word that all of the table is until it is written: the middle, and the test signal low.
+const REST: u16 = 0x7ff0;
+/// The steps of a period of the clock of the generator, 125 MHz.
+const TICK: u64 = 4;
 /// Bits of the register 02: the trigger is on channel 1, and a capture without a trigger.
 const SOURCE: u32 = 1;
 const FORCE: u32 = 4;
@@ -53,6 +65,9 @@ const FORCE: u32 = 4;
 const NONE: u32 = 2;
 const FALLING: u32 = 8;
 const BOTH: u32 = 0x10;
+/// The output of the generator is on, and the bit of the status that there is one.
+const OUTPUT: u32 = 0x40;
+const GENERATOR: u8 = 0x40;
 /// Bits of the register 16: the clock of the half 1 inverted, the pattern, the clock of the half 2.
 const INVERT: [u32; 2] = [1, 4];
 const PATTERN: u32 = 2;
@@ -68,6 +83,13 @@ const PAIRS: u64 = 3072;
 const BEAT: u64 = 65536 * 8;
 /// Clocks of the capture that what a register tells may be old: it goes there and back between the clocks.
 const OLD: u64 = 40;
+
+/// The design at rest on the board of a 2C model, which holds the pad that tells of a generator low.
+fn start(d: &Design) -> Result<Sim, String> {
+    let mut sim = power_on(d)?;
+    sim.set(FITTED, 0);
+    Ok(sim)
+}
 
 /// Whether the PLL takes its registers from the EFB. The wires between the two are fixed.
 fn pll_port(d: &Design) -> Result<Faults, String> {
@@ -1296,54 +1318,342 @@ fn offsets(sim: &mut Sim, values: &[u32], seed: u64) -> Faults {
     faults
 }
 
-/// The test signal: the top bit of a phase to which each of `steps` is added at every clock of 250 MHz. The same
-/// step again, a part of another one, and other registers change nothing.
-fn square(sim: &mut Sim, steps: &[u32], count: u64) -> Faults {
+/// Writes the wave table.
+fn fill(sim: &mut Sim, table: &[u16]) {
+    let mut data = vec![TABLE, 0];
+    data.extend(table.iter().flat_map(|word| word.to_be_bytes()));
+    sim.spi(&data, 0);
+}
+
+/// A table with the place of each word in its code, and a test signal that is high in the second half.
+fn places() -> Vec<u16> {
+    (0..WORDS as u16)
+        .map(|n| n << 4 | n >> 8 | 0x4000)
+        .collect()
+}
+
+/// The words of the table that the pads have, one for each clock of the generator, during `transfer` and the 3 us
+/// after it: bits 15 to 4 for the DAC and bit 0 for the test signal. An error if they change at another time.
+fn words(sim: &mut Sim, transfer: impl FnOnce(&mut Sim)) -> Result<Vec<u16>, String> {
+    let mut pads = vec![SYNC];
+    pads.extend(DAC);
+    let seen = sim.frame(&pads, transfer);
+    let end = sim.step_no;
+    let first = seen.get(1).map_or(0, |(at, _)| at % TICK);
+    let mut out = Vec::new();
+    for (n, (from, levels)) in seen.iter().enumerate() {
+        if n > 0 && from % TICK != first {
+            return Err("the DAC and the test signal change between two clocks".to_string());
+        }
+        let to = seen.get(n + 1).map_or(end, |next| next.0);
+        let bits = levels[1..].iter().enumerate();
+        let code: u16 = bits.map(|(bit, &level)| u16::from(level == 1) << bit).sum();
+        // What is left over in the first part is before its first whole clock.
+        let count = ((to - from) / TICK) as usize;
+        out.extend(std::iter::repeat_n(
+            code << 4 | u16::from(levels[0] == 1),
+            count,
+        ));
+    }
+    Ok(out)
+}
+
+/// The places in the table of `places` that `seen` are, or an error if one is not of it.
+fn read_at(seen: &[u16]) -> Result<Vec<u32>, String> {
+    let table = places();
+    seen.iter()
+        .map(|word| {
+            let place = word >> 4 & 0x1ff;
+            if table[usize::from(place)] == *word {
+                Ok(u32::from(place))
+            } else {
+                Err(format!("{word:04x} is not a word of the table"))
+            }
+        })
+        .collect()
+}
+
+/// The phase that reads the table, with each of `steps` in register 18: twice of it is added at every clock of
+/// 125 MHz. The same step again, a part of another one, and other registers change nothing.
+fn phase(sim: &mut Sim, steps: &[u32], count: u64) -> Result<Faults, String> {
     let mut faults = Faults::new();
     sim.divide_clkos(63);
+    fill(sim, &places());
     for &step in steps {
-        sim.write(SQUARE, step, 4);
+        sim.write(FREQUENCY, step, 4);
         sim.step(400);
-        let levels = codes(sim, &[SYNC], |sim| {
-            sim.step(count * PULSE / 2);
-            sim.write(SQUARE, step, 4);
-            sim.write(SQUARE, !step, 3);
-            sim.write(SQUARE ^ 1, !step, 4);
+        let seen = words(sim, |sim| {
+            sim.step(count * TICK / 2);
+            sim.write(FREQUENCY, step, 4);
+            sim.write(FREQUENCY, !step, 3);
+            sim.write(FREQUENCY ^ 1, !step, 4);
             sim.write(OFFSET[0], !step, 2);
-            sim.step(count * PULSE / 2);
+            sim.step(count * TICK / 2);
+        })?;
+        match read_at(&seen) {
+            Err(e) => faults.push(format!("18 {step:08x}: {e}")),
+            Ok(places) if phases(&places, step << 1, 9).is_none() => faults.push(format!(
+                "18 {step:08x}: not its frequency in {} clocks",
+                places.len()
+            )),
+            Ok(_) => {}
+        }
+    }
+    Ok(faults)
+}
+
+/// From one frequency to another: all before the change is of the one and all after it of the other, and the
+/// phase goes on from where it was, within a place of the table and what is added in a clock.
+fn changed(sim: &mut Sim, steps: &[u32]) -> Result<Faults, String> {
+    let mut faults = Faults::new();
+    fill(sim, &places());
+    sim.write(FREQUENCY, steps[0], 4);
+    sim.step(400);
+    for two in steps.windows(2) {
+        let (a, b) = (two[0] << 1, two[1] << 1);
+        let seen = read_at(&words(sim, |sim| sim.write(FREQUENCY, two[1], 4))?)?;
+        let right = (1..seen.len() - 1).any(|n| {
+            phases(&seen[..=n], a, 9).is_some() && phases(&seen[n + 1..], b, 9).is_some() && {
+                let moved = (seen[n + 1] << 23).wrapping_sub(seen[n] << 23);
+                [a, b].iter().any(|&by| {
+                    let off = i64::from(moved.wrapping_sub(by) as i32);
+                    off.abs() <= 2 << 23
+                })
+            }
         });
-        if phases(&levels, step, 1).is_none() {
-            let edges = levels.windows(2).filter(|two| two[0] != two[1]).count();
+        if !right {
             faults.push(format!(
-                "18 {step:08x}: not its square wave, {edges} edges in {} clocks",
-                levels.len()
+                "18 {:08x} to {:08x}: not one change",
+                two[0], two[1]
             ));
         }
+    }
+    Ok(faults)
+}
+
+/// One period of the table as the pads have it, from its word 0 on: a word a clock, found by `first`.
+fn period(sim: &mut Sim) -> Result<Vec<u16>, String> {
+    sim.write(FREQUENCY, 1 << 22, 4);
+    sim.step(400);
+    let seen = words(sim, |sim| sim.step(3 * WORDS as u64 * TICK))?;
+    Ok(seen[seen.len() - 2 * WORDS..].to_vec())
+}
+
+/// Whether `seen`, two periods, are `table`, from any place on.
+fn is_table(seen: &[u16], table: &[u16]) -> bool {
+    (0..WORDS).any(|from| (0..WORDS).all(|n| seen[from + n] == table[n]))
+}
+
+/// The table: every bit of every word, tables that are cut short or too long, and frames that are not one.
+fn tables(sim: &mut Sim, seed: u64) -> Result<Faults, String> {
+    let mut faults = Faults::new();
+    let mut random = Random(seed);
+    let other = |faults: &mut Faults, sim: &mut Sim, what: &str, want: &[u16]| {
+        let want: Vec<u16> = want.iter().map(|word| word & 0xfff1).collect();
+        match period(sim) {
+            Ok(seen) if is_table(&seen, &want) => {}
+            Ok(seen) => faults.push(format!("{what}: not the table, {:04x?}", &seen[..4])),
+            Err(e) => faults.push(format!("{what}: {e}")),
+        }
+    };
+    other(&mut faults, sim, "before a write", &[REST; WORDS]);
+    let mut table: Vec<u16> = (0..WORDS).map(|_| random.next(1 << 16) as u16).collect();
+    fill(sim, &table);
+    other(&mut faults, sim, "random words", &table);
+    fill(sim, &table);
+    other(&mut faults, sim, "the same again", &table);
+    for word in &mut table {
+        *word = !*word;
+    }
+    fill(sim, &table);
+    other(&mut faults, sim, "the words inverted", &table);
+    // Cut short: whole words are taken, half of one is not.
+    // One after another of an odd count: the first bytes of the next one belong to no word of the one before.
+    for bytes in [0, 1, 2, 3, 100, 513, 1, 0, 7, 2] {
+        let mut data = vec![TABLE, 0];
+        data.extend((0..bytes).map(|_| random.next(256) as u8));
+        sim.spi(&data, 0);
+        for (word, two) in table.iter_mut().zip(data[2..].as_chunks::<2>().0) {
+            *word = u16::from_be_bytes(*two);
+        }
+        other(&mut faults, sim, &format!("{bytes} bytes"), &table);
+    }
+    // Too long: nothing after the last word is taken, not from the beginning again either.
+    let mut data = vec![TABLE, 0];
+    data.extend(table.iter().flat_map(|word| word.to_be_bytes()));
+    data.extend(vec![0xa5; 7000]);
+    sim.spi(&data, 0);
+    other(&mut faults, sim, "7000 bytes more", &table);
+    // Other frames, a read of samples among them, which counts with the same address.
+    sim.spi(&[TABLE], 0);
+    sim.spi(&[0xa4, 1, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4], 0);
+    sim.spi(&[0xa8, TABLE, 1, 2, 3, 4], 0);
+    sim.spi(&[0xa0, TABLE, 1, 2, 3, 4], 0);
+    sim.spi(&[0, TABLE, 0, 1, 2, 3, 4], 0);
+    sim.write(0x1c, 0x7fff, 2);
+    sim.write(0x1e, 0, 2);
+    other(&mut faults, sim, "other frames", &table);
+    faults.extend(addresses(sim, &[CLKOS_DIVIDER]));
+    Ok(faults)
+}
+
+/// The table written anew while it is read: each word that is seen is the old or the new one of its place, and
+/// after a place has the new one it keeps it.
+fn anew(sim: &mut Sim) -> Result<Faults, String> {
+    let old = places();
+    let new: Vec<u16> = old.iter().map(|word| word ^ 0x8000).collect();
+    fill(sim, &old);
+    sim.write(FREQUENCY, 0x0123_4567, 4);
+    sim.step(400);
+    let seen = words(sim, |sim| fill(sim, &new))?;
+    let mut have = [false; WORDS];
+    for word in &seen {
+        let place = usize::from(word >> 4 & 0x1ff);
+        if *word
+            != if *word >> 15 == 0 {
+                old[place]
+            } else {
+                new[place]
+            }
+        {
+            return Ok(vec![format!("{word:04x} is of neither table")]);
+        }
+        if have[place] && *word >> 15 == 0 {
+            return Ok(vec![format!("the word {place} is the old one again")]);
+        }
+        have[place] = *word >> 15 == 1;
+    }
+    let places: Vec<u32> = seen
+        .iter()
+        .map(|word| u32::from(word >> 4 & 0x1ff))
+        .collect();
+    Ok(if phases(&places, 0x0123_4567 << 1, 9).is_none() {
+        vec!["the write of the table changes the phase".to_string()]
+    } else {
+        Faults::new()
+    })
+}
+
+/// The table goes into the gaps of the captures, and they are right after it.
+fn beside(sim: &mut Sim) -> Result<Faults, String> {
+    let mut faults = shots(sim, CONFIGURED, &[SHOT]);
+    fill(sim, &places());
+    faults.extend(shots(sim, 4, &[SHOT]));
+    let seen = period(sim)?;
+    if !is_table(&seen, &places()) {
+        faults.push("the table after captures".to_string());
+    }
+    Ok(faults)
+}
+
+/// Bit 6 of register 02: the two pads that turn the output stage on, the clock of the DAC, which rises in the
+/// middle between two codes, and bit 6 of the status.
+fn output(sim: &mut Sim) -> Result<Faults, String> {
+    let mut faults = Faults::new();
+    fill(sim, &places());
+    // The phase is 0 until the frequency is written.
+    let first = words(sim, |sim| sim.step(400))?;
+    if first.iter().any(|word| *word != places()[0]) {
+        faults.push(format!(
+            "the phase 0 reads {:04x}, not the word 0",
+            first[0]
+        ));
+    }
+    sim.write(FREQUENCY, 1 << 22, 4);
+    for value in [0, OUTPUT, 0x3f, OUTPUT, OUTPUT | 0x3f, 0, 0xbf] {
+        sim.write(TRIGGER, value, 1);
+        sim.step(100);
+        let on = value & OUTPUT != 0;
+        let got = [sim.pad(DRIVE), sim.pad(FITTED)];
+        if got != [if on { 0 } else { crate::sim::Z }; 2] {
+            faults.push(format!("02 {value:02x}: {DRIVE} and {FITTED} are {got:?}"));
+        }
+        let mut pads = vec![DAC_CLOCK];
+        pads.extend(DAC);
+        let seen = sim.frame(&pads, |sim| sim.step(4000));
+        let mut rises = Vec::new();
+        let mut changes = Vec::new();
+        for two in seen.windows(2) {
+            if two[0].1[0] == 0 && two[1].1[0] == 1 {
+                rises.push(two[1].0);
+            }
+            if two[0].1[1..] != two[1].1[1..] {
+                changes.push(two[1].0);
+            }
+        }
+        let even =
+            |list: &[u64]| list.len() > 1000 && list.windows(2).all(|two| two[1] - two[0] == TICK);
+        let right = if on {
+            even(&rises) && even(&changes) && rises[0].abs_diff(changes[0]) % TICK == TICK / 2
+        } else {
+            rises.is_empty() && seen[0].1[0] == 0
+        };
+        if !right {
+            faults.push(format!("02 {value:02x}: the clock of the DAC"));
+        }
+        for level in [1, 0] {
+            sim.set(FITTED, level);
+            sim.step(100);
+            let want = if level == 1 { GENERATOR } else { 0 };
+            let status = sim.read(STATUS, 1)[0];
+            if status & GENERATOR != want {
+                faults.push(format!("{FITTED} {level}: status {status:02x}"));
+            }
+        }
+    }
+    // The bit is there in a start and in a roll too.
+    sim.set(FITTED, 1);
+    sim.divide_clkos(63);
+    sim.write(TRIGGER, NONE, 1);
+    for start in [0, ROLL, AUTO] {
+        sim.write(START, start, 1);
+        for _ in 0..4 {
+            let status = sim.read(STATUS, 1)[0];
+            if status & GENERATOR == 0 {
+                faults.push(format!("17 {start:02x}: status {status:02x}"));
+            }
+        }
+    }
+    Ok(faults)
+}
+
+/// Until the table is written the DAC has the middle and the test signal is low, whatever else is written.
+fn rests(sim: &mut Sim) -> Result<Faults, String> {
+    let seen = words(sim, |sim| {
+        sim.step(4000);
+        for register in 0..=255 {
+            sim.write(register, 0xffff_ffff, 4);
+        }
+        sim.spi(&[TABLE], 0);
+        sim.spi(&[TABLE, 0], 0);
+        sim.spi(&[TABLE, 0, 0xff], 0);
+        sim.step(4000);
+    })?;
+    Ok(if seen.iter().any(|word| *word != REST) {
+        vec!["the DAC or the test signal moves without a table".to_string()]
+    } else {
+        Faults::new()
+    })
+}
+
+/// The generator with pauses between the bytes.
+fn slowly(sim: &mut Sim) -> Faults {
+    let mut faults = Faults::new();
+    let mut random = Random(5);
+    let table: Vec<u16> = (0..WORDS)
+        .map(|_| random.next(1 << 16) as u16 & 0xfff1)
+        .collect();
+    fill(sim, &table);
+    match period(sim) {
+        Ok(seen) if is_table(&seen, &table) => {}
+        _ => faults.push("the table".to_string()),
     }
     faults
 }
 
-/// The test signal is low until its register is written, whatever else is.
-fn square_waits(sim: &mut Sim) -> Faults {
-    let seen = sim.frame(&[SYNC], |sim| {
-        for register in (0..=255).filter(|register| *register != SQUARE) {
-            sim.write(register, 0xffff_ffff, 4);
-        }
-        let mut table = vec![0x50, 0];
-        table.extend([0xa8, SQUARE, 0xff, 0xff].repeat(256));
-        sim.spi(&table, 0);
-        sim.write(SQUARE, 0xffff_ffff, 3);
-        sim.read(SQUARE, 4);
-        sim.step(4000);
-    });
-    if seen.iter().any(|(_, pads)| pads[0] != 0) {
-        return vec![format!("{SYNC} moves without a write of 18")];
-    }
-    Faults::new()
-}
-
 /// A few captures, for `paused`.
 fn little(sim: &mut Sim) -> Faults {
+    sim.set(FITTED, 0);
     let mut faults = few(sim);
     for clock in [CONFIGURED, 49] {
         let one = Shot {
@@ -1359,8 +1669,9 @@ fn little(sim: &mut Sim) -> Faults {
 
 /// Runs all parts and prints what is wrong.
 pub fn check(d: &Design) -> Result<(), String> {
-    let mut more = vec![SYNC, CLOCK, CLOCK2];
+    let mut more = vec![SYNC, CLOCK, CLOCK2, DAC_CLOCK, DRIVE, FITTED];
     more.extend(JOIN);
+    more.extend(DAC);
     let sim = start(d)?;
     driven(&sim, &more, "gateware/third.v")?;
     if let Some(pad) = ADC.iter().find(|pad| !sim.pads.contains_key(**pad)) {
@@ -1435,8 +1746,44 @@ pub fn check(d: &Design) -> Result<(), String> {
             Box::new(|d| found(stages(&mut start(d)?))),
         ),
         (
-            "test signal before a write".to_string(),
-            Box::new(|d| Ok(square_waits(&mut start(d)?))),
+            "generator before a write".to_string(),
+            Box::new(|d| rests(&mut start(d)?)),
+        ),
+        (
+            "wave table".to_string(),
+            Box::new(|d| tables(&mut start(d)?, 1)),
+        ),
+        (
+            "wave table with pauses between bytes".to_string(),
+            Box::new(|d| paused(d, slowly)),
+        ),
+        (
+            "wave table written while it is read".to_string(),
+            Box::new(|d| anew(&mut start(d)?)),
+        ),
+        (
+            "wave table and captures".to_string(),
+            Box::new(|d| beside(&mut start(d)?)),
+        ),
+        (
+            "output of the generator".to_string(),
+            Box::new(|d| output(&mut start(d)?)),
+        ),
+        (
+            "changes of the frequency".to_string(),
+            Box::new(|d| {
+                let steps = [
+                    17179,
+                    1 << 22,
+                    0x0123_4567,
+                    0x1999_9999,
+                    1,
+                    0x7fff_ffff,
+                    0x00ff_ffff,
+                    0,
+                ];
+                changed(&mut start(d)?, &steps)
+            }),
         ),
     ];
     // 125 MHz, 100 MHz, 10 MHz and the slowest clock.
@@ -1494,11 +1841,11 @@ pub fn check(d: &Design) -> Result<(), String> {
         ));
     }
     // 1.3 kHz, 2.5 kHz and 1 kHz, long enough for the lowest bit of the step to show, and faster ones up to
-    // half of the clock and above.
+    // half of the clock and above, with bit 31, which does nothing.
     let slow: [(&[u32], u64); 3] = [
-        (&[0x5555], 250_000),
-        (&[0xaaaa], 160_000),
-        (&[17179], 300_000),
+        (&[0x5555], 125_000),
+        (&[0xaaaa], 80_000),
+        (&[17179], 150_000),
     ];
     let fast: [(&[u32], u64); 2] = [
         (
@@ -1510,7 +1857,7 @@ pub fn check(d: &Design) -> Result<(), String> {
                 0x00ff_00ff,
                 0x0f0f_0f0f,
             ],
-            12_000,
+            6000,
         ),
         (
             &[
@@ -1522,13 +1869,13 @@ pub fn check(d: &Design) -> Result<(), String> {
                 0x8000_0000,
                 u32::MAX,
             ],
-            6000,
+            3000,
         ),
     ];
     for (steps, count) in slow.into_iter().chain(fast) {
         parts.push((
-            format!("test signal, 18 {:08x} and on", steps[0]),
-            Box::new(move |d| Ok(square(&mut start(d)?, steps, count))),
+            format!("frequency, 18 {:08x} and on", steps[0]),
+            Box::new(move |d| phase(&mut start(d)?, steps, count)),
         ));
     }
     run_parts(d, &parts)

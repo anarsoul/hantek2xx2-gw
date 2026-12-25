@@ -302,6 +302,8 @@ pub struct Design {
     /// The tiles of the configuration, in the order of the file.
     pub order: Vec<String>,
     pub tiles: HashMap<String, Tile>,
+    /// The start values of the block RAMs, 9 bits a word, by the number that `EBR.WID` gives each.
+    pub start: HashMap<u32, Vec<u32>>,
     /// The tiles at a position.
     pub at: HashMap<(i32, i32), Vec<String>>,
     types: HashMap<String, TileType>,
@@ -353,6 +355,7 @@ impl Design {
             grid,
             order: Vec::new(),
             tiles: HashMap::new(),
+            start: HashMap::new(),
             at: HashMap::new(),
             types: HashMap::new(),
             pio,
@@ -379,10 +382,11 @@ impl Design {
 
     fn read(&mut self, path: &Path) -> Result<(), String> {
         let mut tile: Option<String> = None;
+        let mut ram: Option<u32> = None;
         for line in read(path)?.lines() {
             let t: Vec<&str> = line.split_whitespace().collect();
             let Some(&first) = t.first() else {
-                tile = None;
+                (tile, ram) = (None, None);
                 continue;
             };
             if first == ".device" {
@@ -398,8 +402,13 @@ impl Design {
                 self.tiles.insert(t[1].to_string(), Tile::default());
                 tile = Some(t[1].to_string());
             } else if first.starts_with('.') {
-                // `.bram_init` too: the contents of the block RAMs are not used.
                 tile = None;
+                ram = (first == ".bram_init")
+                    .then(|| t.get(1)?.parse().ok())
+                    .flatten();
+            } else if let Some(ram) = ram {
+                let words = t.iter().filter_map(|w| u32::from_str_radix(w, 16).ok());
+                self.start.entry(ram).or_default().extend(words);
             } else if let Some(tile) = tile.as_ref().and_then(|name| self.tiles.get_mut(name))
                 && t.len() > 2
             {

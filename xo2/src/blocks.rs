@@ -135,6 +135,13 @@ fn word(width: u8) -> (u32, u32) {
 }
 
 impl Ebr {
+    /// The start values, 9 bits a word, for a block RAM that is 18 bits wide: the low half of a word first.
+    pub fn fill(&mut self, words: &[u32]) {
+        for (wide, two) in self.wide.iter_mut().zip(words.chunks(2)) {
+            *wide = two[0] | two.get(1).map_or(0, |high| high << 9);
+        }
+    }
+
     pub fn read(&self, width: u8, address: u32) -> u32 {
         if width == 18 {
             return self.wide[(address >> 4 & 511) as usize];

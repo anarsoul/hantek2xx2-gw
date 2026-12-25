@@ -16,6 +16,7 @@ endmodule
 // The framing:
 //   write: a8, register, 1 to 4 bytes; read: a0, register, a byte that is ignored, then the bytes;
 //   read samples: a4, 01, address low, address high, 4 bytes that are ignored, then the samples;
+//   write the wave table: 50, 00, then the table: `fills` tells of it, and the design counts the bytes;
 //   with DIVIDER: c8, 07, the divider of CLKOS less one. The PLL has to have PLL_USE_WB ENABLED: its
 //   port is on the EFB by fixed wires, which are not in the netlist. Only 3 to 63 are taken: below 3
 //   CLKOS is faster than the 125 MHz that the design is made for, and above 63 too slow for what crosses
@@ -35,11 +36,12 @@ module spi_registers #(parameter DIVIDER = 0) (input clk, input cs,
   output reg [6:0] at,             // the register and the place of the byte in it
   output reg put,                  // rx is a byte written to `at`
   output reg fetch,                // the frame reads samples
+  output reg fills,                // the frame writes the wave table
   output idle,                     // the chip select is high, seen two clocks later
   output taken,                    // a clock for each byte: n is one more than its number, rx is the byte,
                                    // and `answer` is taken for the byte two after it
   input [7:0] answer);             // the byte to send, two clocks after n and register changed
-  initial begin n = 0; rx = 0; register = 0; known = 0; at = 0; put = 0; fetch = 0; end
+  initial begin n = 0; rx = 0; register = 0; known = 0; at = 0; put = 0; fetch = 0; fills = 0; end
 
   // The Wishbone master of the EFB.
   reg cyc = 0, we = 0; reg [7:0] adr = 0, dout = 0; wire [7:0] din; wire ack;
@@ -69,7 +71,7 @@ module spi_registers #(parameter DIVIDER = 0) (input clk, input cs,
     gap <= 0; put <= 0;
     case (state)
       TAKE: begin                  // n: the number of this byte
-        if (n == 0) begin writes <= rx == 8'ha8; reads <= rx == 8'ha0; fetch <= rx == 8'ha4; clocks <= DIVIDER && rx == 8'hc8; end
+        if (n == 0) begin writes <= rx == 8'ha8; reads <= rx == 8'ha0; fetch <= rx == 8'ha4; fills <= rx == 8'h50; clocks <= DIVIDER && rx == 8'hc8; end
         if (n == 1) begin register <= rx; known <= rx[7:5] == 0; end
         at <= {register[4:0], place};
         put <= writes && known && n >= 2 && n < 6;
@@ -106,6 +108,6 @@ module spi_registers #(parameter DIVIDER = 0) (input clk, input cs,
         endcase
       end
     endcase
-    if (begins) begin n <= 0; writes <= 0; reads <= 0; fetch <= 0; clocks <= 0; end
+    if (begins) begin n <= 0; writes <= 0; reads <= 0; fetch <= 0; fills <= 0; clocks <= 0; end
   end
 endmodule

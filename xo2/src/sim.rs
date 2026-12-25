@@ -32,13 +32,15 @@
 //! - The block RAM as two ports with their own width, the output registered.
 //!   A port is on while its chip selects are as the word CSDECODE has them;
 //!   write enable (of port A) and clock enable not routed are on, reset is
-//!   not modelled.
+//!   not modelled. The start values are taken for one 18 bits wide only, the
+//!   others start with 0. The second register at the output, REGMODE
+//!   `OUTREG`, is left out: the data are there a clock early.
 //! - The EFB: its Wishbone port and its SPI slave by bytes, nothing else of
 //!   it. The high bit of a byte to send is taken at the end of the byte
 //!   before, the others at its start, as a 2C72 did.
-//! - The PLL: its four outputs as clocks of 250, 125, 62.5 and 250 MHz with
-//!   edges together, and locked, whatever the configuration sets its
-//!   dividers to. Which primary clock is which output is followed back from
+//! - The PLL: its outputs as clocks of 250 (CLKOP), 125 (CLKOS) and 62.5 MHz
+//!   (CLKOS2) with edges together, and locked, whatever the configuration
+//!   sets its dividers to, and CLKOS3 as 500 MHz by its divider. Which primary clock is which output is followed back from
 //!   the centre mux. Of its registers in the EFB only 07 does something, the
 //!   divider of CLKOS less one, which the command `c8 07` writes, and only
 //!   with `PLL_USE_WB` `ENABLED`: its wires to the EFB are fixed. CLKOS is
@@ -86,9 +88,10 @@ const PLL: [Output; 4] = [
     output("JCLKOS3_PLL", "CLKOS3 250 MHz", 1),
 ];
 
-/// The places of CLKOS and CLKOS2 in `PLL`.
+/// The places of CLKOS, CLKOS2 and CLKOS3 in `PLL`.
 const CLKOS: usize = 0;
 const CLKOS2: usize = 2;
+const CLKOS3: usize = 3;
 
 /// The output of the PLL, as its place in `PLL`, that each primary clock is, from those that the routing
 /// tells. The others get what is left, the one of the same number first.
@@ -374,6 +377,8 @@ pub struct Sim {
     clkos: Divided,
     /// The PLL takes what is written to its registers in the EFB, `PLL_USE_WB`.
     pll_port: bool,
+    /// The steps for half a period of CLKOS3.
+    half3: u64,
     /// What is put on signals after each rising edge of CLKOS.
     pub(crate) feed: Option<Feed>,
 }
@@ -411,6 +416,7 @@ impl Sim {
             counted: Vec::new(),
             clkos: Divided::new(2 * PLL[CLKOS].half),
             pll_port: false,
+            half3: 1,
             feed: None,
         };
         sim.create(Wire::One, 1);
@@ -499,6 +505,17 @@ impl Sim {
                 self.build_efb(d, at);
             } else if kind.starts_with("GPLL") {
                 self.pll_port |= d.is(t, "PLL_USE_WB", "ENABLED");
+                // The divider less one, as the binary word of the setting.
+                let divider = d
+                    .setting(t, "CLKOS3_DIV")
+                    .and_then(|word| u64::from_str_radix(word, 2).ok());
+                match divider {
+                    Some(less) if less % 2 == 1 => self.half3 = less.div_ceil(2),
+                    Some(0) | None => {}
+                    Some(less) => {
+                        return Err(format!("CLKOS3 is divided by {}, which is odd", less + 1));
+                    }
+                }
                 // The PLL is a row below the tile and a column to the right, by the names of the database.
                 let at = (at.0 + 1, at.1 + 1);
                 for (out, clock) in self.clock_of.into_iter().zip(self.primary) {
@@ -828,8 +845,15 @@ impl Sim {
                 },
             );
         }
+        let mut content = Ebr::default();
+        let number = d
+            .setting(middle, "EBR.WID")
+            .and_then(|word| u32::from_str_radix(word, 2).ok());
+        if wide && let Some(words) = number.and_then(|number| d.start.get(&number)) {
+            content.fill(words);
+        }
         self.blocks.push(Block {
-            ram: Ebr::default(),
+            ram: content,
             width,
             outs,
             latch: [0; 2],
@@ -1142,6 +1166,15 @@ impl Sim {
     }
 
     /// `count` steps of 2 ns.
+    /// The steps for half a period of the primary clock `n`.
+    fn half(&self, n: usize) -> u64 {
+        if self.clock_of[n].wire == PLL[CLKOS3].wire {
+            self.half3
+        } else {
+            self.clock_of[n].half
+        }
+    }
+
     pub fn step(&mut self, count: u64) {
         for _ in 0..count {
             self.step_no += 1;
@@ -1154,7 +1187,7 @@ impl Sim {
                     if let Some(level) = clkos {
                         self.net.set(clock, level);
                     }
-                } else if self.step_no.is_multiple_of(self.clock_of[n].half) {
+                } else if self.step_no.is_multiple_of(self.half(n)) {
                     self.net.set(clock, self.net.get(clock) ^ 1);
                 }
             }

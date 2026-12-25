@@ -57,7 +57,7 @@ Follows and runs a decoded configuration of the MachXO2-1200 of the scope.
   third         Check the configuration made of gateware/third.v: the clock of
                 the capture and its divider, captures of random signals
                 with their trigger, the input stages with their relays,
-                the offsets, and the test signal.
+                the offsets, and the generator with its table.
 
   STEP          a003a0+4   Send these bytes, then read 4 more. Prints what came
                            back with the bytes sent, then the bytes read.

@@ -204,11 +204,12 @@ Seen on the same 2C72 (2026-12-24) with the design of the commit `5126341`, load
 ## The third design
 
 `third.v` is an acquisition that the firmware works with in place of Hantek's design.
-It has the clock of the capture, the input stages, the offsets, the test signal, and the capture with its trigger.
-It has no generator with a table, and not the largest and smallest codes, register `0c`.
-What is below is from `xo2/`, with six values of `--seed`, but for "On a scope" at the end of this section.
-The clock of the capture, which has to pass at 125 MHz, reaches 130 to 148 MHz, that of the offsets and the test signal, 250 MHz, 258 to 295 MHz, and that of the registers, 62.5 MHz, 86 to 97 MHz.
-It has 875 of the 1280 flip-flops, 1040 of the 1280 LUTs and 6 of the 7 block RAMs.
+It has the clock of the capture, the input stages, the offsets, the capture with its trigger, and the generator with its table.
+It has not the largest and smallest codes, register `0c`, and the amplitude and the offset of the generator, registers `1c` and `1e`, are to be in the table that the firmware writes.
+The firmware does not do that yet, and the design with the generator was not loaded into a scope: `47 57 03 00`, the one before it, was.
+What is below is from `xo2/`, with seven values of `--seed`, but for "On a scope" at the end of this section.
+The clock of the capture, which has to pass at 125 MHz, reaches 138 to 158 MHz, that of the generator, 125 MHz too, 167 to 200 MHz, that of the offsets, 250 MHz, 253 to 332 MHz, and that of the registers, 62.5 MHz, 92 to 101 MHz.
+It has 857 of the 1280 flip-flops, 1044 of the 1280 LUTs and all 7 block RAMs.
 The placer of nextpnr is told to look more at the delays, `--placer-heap-timingweight 25 --placer-heap-critexp 3`:
 before the test signal was added, the slowest of eight seeds had 134 MHz with that and 125 MHz without it.
 
@@ -221,7 +222,8 @@ before the test signal was added, the slowest of eight seeds had 134 MHz with th
   By the database the wires between the EFB and the PLL are fixed and have no bits, so they are not in `spi.v`.
   With the pins of both in the netlist nextpnr takes the writes, and stops at the data that the PLL gives back.
 - The PLL of a 2C72 takes the divider from this design, seen on a device: the frequency of a signal was right at all clocks.
-- **Register `05`** reads `47 57 03 00 00 00 f3 00`.
+- **Register `05`** reads `47 57 03 01 00 00 f3 00`.
+  The fourth byte was 0 before the generator had its table.
 - **The registers** that it has, written and read, are listed at the top of `third.v`; every other register reads 0.
   They are Hantek's, except `16`, below, and `13`: written, it is the wait of an auto sweep for its trigger, in periods of 1.05 ms;
   read, it is the address of the sample of the trigger in bytes, which has the bit that register `01` lacks with one channel.
@@ -243,10 +245,24 @@ before the test signal was added, the slowest of eight seeds had 134 MHz with th
 - **The offsets**, registers `0a` and `0c`, have all 16 bits at 250 MHz, as Hantek's: 3815 Hz, low for the value plus one clocks of 4 ns.
   They are in the middle, `7fff`, until the first write.
   A new value counts at once: the period in which it comes is low for a time between those of the old and the new one, or as long as one of them.
-- **The test signal**, `PR8C`, is a square wave of the frequency in register `18`, times 2^32 / 250 MHz, as Hantek's generator has it.
-  It is low until the first write, and does not depend on bit 6 of register `02`.
-  A new frequency begins with one half of a period of another length; the same one written again changes nothing.
-  On a 2C72 it is the test signal that comes out, seen on a device.
+- **The generator** adds the frequency in register `18`, times 2^32 / 250 MHz as Hantek's, to a phase of 32 bits, whose top 9 bits read a table of 512 words, one period.
+  A new frequency goes on from the phase of the old one, and the same one written again changes nothing.
+  - **It runs at 125 MHz**, the clock of the DAC too, and not at 250 MHz as Hantek's.
+    By the delays of the database the block RAM needs a clock that is high and low for 3.33 ns each at the speed grade `-4`, 150 MHz at the most, and nextpnr does not check that.
+    So a sine of 25 MHz has 5 codes a period and not 10, and an edge of a square wave comes at a multiple of 8 ns.
+  - **The table**, `50 00` and 1024 bytes, the high byte of a word first, is not as Hantek's:
+    bits 15 to 4 are the code of the DAC as it goes out, with the amplitude and the offset in it, and bit 0 is the level of the test signal.
+    Whole words are taken from a table that is cut short, and nothing after the last one.
+    It is written while it is read: until the last word is there the period is made of the old and the new table, some 0.5 ms.
+    Before the first write all of it is the middle, `7ff`, with the test signal low.
+  - **Bit 6 of register `02`**, the output, drives `PR8A` and `PB9B` low, as Hantek's, and lets the clock of the DAC, `PR9C`, run;
+    it stands still at 0 without it.
+    The clock rises 4 ns after the codes change, in the middle between two.
+  - Bit 6 of the status is the level of `PB9B`, which tells of a generator while the output is off.
+  - The pads have the drive, the slew rate and the pull of Hantek's configuration.
+- **The test signal**, `PR8C`, is bit 0 of the word that is read, and does not depend on bit 6 of register `02`.
+  In Hantek's design it is the sign of the table.
+  On a 2C72 it is the test signal that comes out, seen on a device with both.
 - **With one channel** a sample is a byte, and the capture ends with a whole pair: one sample more is taken if it has to be.
 - **The ring** has the order of Hantek's: channel 1 at the even addresses with both channels on, and with the interleaved sampling the half of channel 2 there, whichever channel it samples.
   Nothing is written after the last sample.
@@ -271,21 +287,27 @@ before the test signal was added, the slowest of eight seeds had 134 MHz with th
 - That the wait of an auto sweep is over, a level through a synchronizer.
 - The samples, through the block RAM.
 
+The frequency goes to the clock of the generator as a register to the capture, and the table through its block RAM.
+The lowest bit of the address that reads a RAM of 18 bits, `ADB4`, nextpnr takes for one of the clock of the writes:
+it is the "Max delay" from `clk125` to `clk`, which has to be below 8 ns, and is 2 to 3 ns.
+
 **The delays to the ADC** are not in the clocks that nextpnr checks: `test.sh` prints them for each seed, with `tools/adcdelay.py`.
 All of them are nextpnr's estimates.
 
 - With the interleaved sampling the two halves are to sample 4 ns apart, so what one clock takes longer to its pad than the other is an error of the time.
   With the LUTs of the clocks where nextpnr put them, that was 0.05 to 2.3 ns with 40 seeds.
-  With places beside the pads, chosen for it, it is 0.01 ns with 23 of 30 seeds, and up to 1 ns with the others, where the router goes another way.
+  With places beside the pads, chosen for it, it was 0.01 ns with 23 of 30 seeds, and up to 1 ns with the others, where the router goes another way.
+  With the table of the generator added it is 0.28 to 0.98 ns with seven seeds: the places are to be looked at again.
   The halves of a 2C72 with Hantek's design were within 0.012 rad of each other ("7" in `docs/quirks.md`), which is 0.26 ns if it was so at 7.3 MHz, the highest frequency there.
 - The 8 bits of a half come to their flip-flops 0.6 to 2.1 ns apart.
   In the bitstream of the second design that took the right codes on a device at both edges of the clock it is 0.6 ns.
   How much room there is depends on the clock of the ADC: see "On a scope" below.
 
-**The seed for a scope is 10**: 146, 319 and 90 MHz, 0.01 ns between the clocks of the ADC, and the bits 1.23 and 0.79 ns apart.
-Of 30 seeds 27 pass; this one was chosen for its clocks and for the delays to the ADC together.
+**The seed for a scope was 10** for the design before it had the table of the generator, the commit `d0d460c`:
+146, 319 and 90 MHz, 0.01 ns between the clocks of the ADC, and the bits 1.23 and 0.79 ns apart.
+Of 30 seeds 27 passed; this one was chosen for its clocks and for the delays to the ADC together.
 
-**On a scope**, a 2C72, the design with the seed 10 was loaded twice (2026-12-24 and 2026-12-25), over the SPI port.
+**On a scope**, a 2C72, that one was loaded twice (2026-12-24 and 2026-12-25), over the SPI port.
 The firmware went on with it, and it measured as Hantek's design did just before: "Loading the SRAM" in `docs/fpga.md` has the numbers.
 
 - Of 140000 reads and as many starts none was lost, where Hantek's design lost some 0.45 % of 100000.
@@ -306,14 +328,14 @@ The firmware went on with it, and it measured as Hantek's design did just before
 What stands still for long needs no flip-flops on its way: the logic between the bytes of a register and the capture has 40 ns or more, and nextpnr gives its delay as "Max delay".
 Look at that number after a change: it is 8 to 10 ns.
 
-The offsets and the frequency of the test signal go to the clock of 250 MHz in the same way as a register to the capture, some 40 ns after the write.
+The offsets go to the clock of 250 MHz in the same way as a register to the capture, some 40 ns after the write.
 
 The long counters are split in two or more: the low byte counts at every clock, and the rest some clocks after it, when it goes round.
 In one piece, with the choice of a new value behind the carry chain, they were the slowest paths, and the clock passed with some of the seeds only.
 The upper 24 bits of the divider have 256 clocks for that, and go round a bit at a time: no carry chain, and no second copy of them.
 
 **nextpnr finds no place long before the flip-flops are used up.**
-With the test signal added to what was there before, no seed of six had a place for all, at 77 % of the flip-flops and 81 % of the LUTs.
+With the square wave of the test signal added to what was there before, no seed of six had a place for all, at 77 % of the flip-flops and 81 % of the LUTs.
 What matters, by the source of nextpnr:
 
 - The 8 flip-flops of a tile share the clock and the reset, and one without a reset counts as another reset; the 2 of a slice share the clock enable.
