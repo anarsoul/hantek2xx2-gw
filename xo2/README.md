@@ -48,7 +48,7 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
   Its parts run as those of `trial.rs`, by `trial::run_parts`.
   Both check with `trial::addresses` that the design uses no register of the EFB but those of the SPI slave.
 - `second.rs`: `check`, whether the configuration made of `gateware/second.v` does what it should:
-  the captures of a ramp that the ADC gives by the clock on its pad, those of the pattern, the clock of the ADC, the offsets, and with `first.rs` the input stages and the pads that stay low.
+  the captures of a ramp that the ADC gives by the clock on its pad, those of the pattern, the clock of the ADC, the offsets, what bit 2 of register 16 gives the input stages, and with `first.rs` the input stages and the pads that stay low.
 - `main.rs`: the command line, `xo2 trace`, `xo2 sim`, `xo2 cdc`, `xo2 select`, `xo2 capture`, `xo2 run`, `xo2 trial`, `xo2 first` and `xo2 second`.
 
 The first version was in Python (`tools/xo2trace.py`, `tools/xo2sim.py`).

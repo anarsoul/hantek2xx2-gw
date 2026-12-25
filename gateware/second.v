@@ -1,6 +1,7 @@
 // The second gateware for a scope: a capture of channel 1 without a trigger, to find out on a device
 // whether the clock of the ADC, the moment its data is taken, the memory and the read of the samples
-// are right. The inputs stay at GND; the offset moves the trace.
+// are right. The inputs are at GND, or by register 16 at DC and 500 mV/div, where the offset moves
+// the trace.
 //
 // What the pads have to be is from Hantek's design, "The pins of the FPGA" in docs/fpga.md. The input
 // stages, the pads that are held and those that are not driven are as in first.v, see there.
@@ -8,11 +9,13 @@
 // Registers, as Hantek's unless it says so:
 //   00  status: 0c while the samples are taken, 32 when the ring is full
 //   03  the address after the last sample, in pairs of bytes: 0 when the ring is full
-//   05  the version, 47 57 02 00 00 00 f2 00
+//   05  the version, 47 57 02 01 00 00 f2 00; the one before it had 00 in place of 01 and no bit 2 in
+//       register 16
 //   0a  the offset of channel 1, 0c that of channel 2: 16 bits, of which the lowest does nothing
 //   16  not one of Hantek's. Bit 0: the clock of the ADC is inverted, so that its data is taken half a
 //       period, 4 ns, earlier or later. Bit 1: a pattern in place of the ADC, for the byte at address a
-//       of the ring a[7:0] ^ a[12:8]
+//       of the ring a[7:0] ^ a[12:8]. Bit 2: both input stages at DC and 500 mV/div, 90, and not at GND,
+//       f0, where the ADC is off the amplifier that the offset goes to
 //   17  a write starts a capture of 6144 samples at 125 MS/s, from address 0 on
 // Another register reads 0, and a write of it does nothing.
 module top(input clk25, input cs, input [7:0] adc,
@@ -29,10 +32,14 @@ module top(input clk25, input cs, input [7:0] adc,
 
   assign adc2_clk = 1'b0, join1 = 1'b0, join2 = 1'b0, sync = 1'b0;
 
-  // The input stages: f0, DC and GND, again and again, never a coil of the relay. As in first.v.
+  // The input stages: one of two bytes, again and again. As in first.v, but for the choice. The bits 0
+  // and 3, the coils of the relay, are 0 in both, so that no mix of them has a coil: the relay stays
+  // where the firmware left it.
   reg [12:0] t = 0;
   always @(posedge clk) t <= t + 1;
-  localparam [7:0] SAFE = 8'hf0;
+  localparam [7:0] GND = 8'hf0, DC = 8'h90;
+  reg amplifier = 0, live = 0;     // bit 2 of register 16, and as it was when the frame began
+  always @(posedge clk) if (t == 0) live <= amplifier;
   reg bits = 0, rest = 0, sel = 1, sck = 0, sda = 0;
   reg [5:0] tick = 0;
   always @(posedge clk) begin
@@ -41,7 +48,7 @@ module top(input clk25, input cs, input [7:0] adc,
     rest <= t[12:2] == 11'd48;
     sel <= !(bits || rest);
     sck <= bits && tick[2];
-    sda <= bits && SAFE[~tick[5:3]];
+    sda <= bits && (live ? DC[~tick[5:3]] : GND[~tick[5:3]]);
   end
   initial begin
     stage1_sel = 1; stage1_clk = 0; stage1_data = 0; stage2_sel = 1; stage2_clk = 0; stage2_data = 0;
@@ -62,7 +69,7 @@ module top(input clk25, input cs, input [7:0] adc,
     if (put && at == {5'h0a, 2'd1}) low1[15:8] <= rx;
     if (put && at == {5'h0c, 2'd0}) low2[7:0] <= rx;
     if (put && at == {5'h0c, 2'd1}) low2[15:8] <= rx;
-    if (put && at == {5'h16, 2'd0}) begin invert <= rx[0]; pattern <= rx[1]; end
+    if (put && at == {5'h16, 2'd0}) begin invert <= rx[0]; pattern <= rx[1]; amplifier <= rx[2]; end
     if (put && at == {5'h17, 2'd0}) start <= ~start;
     // A clock after the last byte, when the number stands still.
     last1 <= put && at == {5'h0a, 2'd1}; new1 <= new1 ^ last1;
@@ -143,6 +150,7 @@ module top(input clk25, input cs, input [7:0] adc,
       {8'h05, 4'd2}: answer <= 8'h47;
       {8'h05, 4'd3}: answer <= 8'h57;
       {8'h05, 4'd4}: answer <= 8'h02;
+      {8'h05, 4'd5}: answer <= 8'h01;
       {8'h05, 4'd8}: answer <= 8'hf2;
       default: answer <= register != 0 ? 8'h00 : busy[1] ? 8'h0c : 8'h32;
     endcase

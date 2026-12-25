@@ -12,7 +12,7 @@ use crate::trial::{Faults, Part, addresses, paused, port_stays, run_parts, same}
 /// Select, clock and data of each input stage.
 pub(crate) const STAGES: [[&str; 3]; 2] = [["PL4A", "PL4B", "PL3D"], ["PR5C", "PR5B", "PR5D"]];
 /// What the input stages are to get: DC and GND, no coil of the relay.
-const SAFE: u8 = 0xf0;
+pub(crate) const SAFE: u8 = 0xf0;
 pub(crate) const OFFSETS: [&str; 2] = ["PL3A", "PL2D"];
 /// The clocks of the ADC, the two switches of a channel on both halves, and the sync of the generator.
 const LOW: [&str; 5] = ["PR5A", "PT9B", "PL3B", "PT9A", "PR8C"];
@@ -26,7 +26,7 @@ const HALF: u64 = 64 / STEP_NS;
 
 /// The frames to an input stage in `seen`, the levels of its select, clock and data at each change:
 /// the step at which the select goes up and what the shift register has then.
-fn frames(seen: &[(u64, Vec<u8>)]) -> Result<Vec<(u64, u8)>, String> {
+pub(crate) fn frames(seen: &[(u64, Vec<u8>)]) -> Result<Vec<(u64, u8)>, String> {
     let mut out = Vec::new();
     let mut frame: Option<(u32, u8)> = None;
     let mut edge = 0;
@@ -85,8 +85,9 @@ pub(crate) fn writes(sim: &mut Sim) {
     sim.spi(&[0x50, 0, 0xff, 0xff], 0);
 }
 
-/// An input stage from the first clock on, with writes to its register in the middle.
-pub(crate) fn stage(d: &Design, pads: &[&str; 3]) -> Result<Faults, String> {
+/// An input stage from the first clock on, with writes to its register and the others in the middle: it
+/// gets `SAFE` until then, and `after` from some frame on.
+pub(crate) fn stage(d: &Design, pads: &[&str; 3], after: u8) -> Result<Faults, String> {
     let mut sim = Sim::new(d)?;
     sim.set("PB4C", 1);
     let begin = sim.step_no;
@@ -102,8 +103,17 @@ pub(crate) fn stage(d: &Design, pads: &[&str; 3]) -> Result<Faults, String> {
             if list.first().is_none_or(|(at, _)| at - begin > SOON) {
                 faults.push(format!("{}: no frame in the first 10 us", pads[0]));
             }
-            if let Some((_, byte)) = list.iter().find(|(_, byte)| *byte != SAFE) {
-                faults.push(format!("{}: got {byte:02x} and not {SAFE:02x}", pads[0]));
+            let mut rest = list.iter().skip_while(|(_, byte)| *byte == SAFE);
+            if let Some((_, byte)) = rest.find(|(_, byte)| *byte != after) {
+                faults.push(format!("{}: got {byte:02x}", pads[0]));
+            }
+            if list.first().is_some_and(|(_, byte)| *byte != SAFE)
+                || list.last().is_some_and(|(_, byte)| *byte != after)
+            {
+                faults.push(format!(
+                    "{}: not {SAFE:02x} first and {after:02x} last",
+                    pads[0]
+                ));
             }
             if list.len() < 4 || list.windows(2).any(|two| two[1].0 - two[0].0 != PERIOD) {
                 faults.push(format!("{}: not a frame every 131 us", pads[0]));
@@ -213,7 +223,7 @@ pub fn check(d: &Design) -> Result<(), String> {
     for (n, pads) in STAGES.iter().enumerate() {
         parts.push((
             format!("input stage {}", n + 1),
-            Box::new(move |d| stage(d, pads)),
+            Box::new(move |d| stage(d, pads, SAFE)),
         ));
     }
     run_parts(d, &parts)

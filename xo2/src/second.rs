@@ -6,7 +6,7 @@
 //! for a scope is not told here.
 
 use crate::design::Design;
-use crate::first::{OFFSETS, STAGES, driven, quiet, stage, writes};
+use crate::first::{OFFSETS, SAFE, STAGES, driven, frames, quiet, stage, writes};
 use crate::pins::ADC;
 use crate::run::start;
 use crate::sim::{STEP_NS, Sim};
@@ -16,7 +16,7 @@ use crate::trial::{Faults, Part, addresses, paused, port_stays, run_parts, same}
 const CLOCK: &str = "PR5A";
 /// The clock of the other half, the switches of a channel on both halves, the sync of the generator.
 const LOW: [&str; 4] = ["PT9B", "PL3B", "PT9A", "PR8C"];
-const VERSION: [u8; 8] = [0x47, 0x57, 0x02, 0, 0, 0, 0xf2, 0];
+const VERSION: [u8; 8] = [0x47, 0x57, 0x02, 0x01, 0, 0, 0xf2, 0];
 const STATUS: u8 = 0x00;
 const END: u8 = 0x03;
 const TEST: u8 = 0x16;
@@ -24,6 +24,9 @@ const START: u8 = 0x17;
 /// Bits of the register 16.
 const INVERT: u32 = 1;
 const PATTERN: u32 = 2;
+const AMPLIFIER: u32 = 4;
+/// What the input stages get with `AMPLIFIER`: DC and 500 mV/div, no coil of the relay.
+const DC: u8 = 0x90;
 /// The status while the samples are taken and when the ring is full.
 const TAKING: u8 = 0x0c;
 const FULL: u8 = 0x32;
@@ -33,6 +36,8 @@ const RING: usize = 6144;
 const SAMPLE: u64 = 8 / STEP_NS;
 /// The steps of a whole capture, and a little more.
 const CAPTURE: u64 = (RING as u64 + 100) * SAMPLE;
+/// The steps from a frame to the input stages to the next.
+const FRAMES: u64 = 8192 * 8;
 /// The codes of the ADC repeat after so many: no power of 2, for a block in the place of another to be seen.
 const CODES: usize = 251;
 /// The clocks of 125 MHz of a period of the offsets.
@@ -205,6 +210,41 @@ fn clock(sim: &mut Sim) -> Faults {
     faults
 }
 
+/// The input stages by register 16: bit 2 and no other changes what they get, and the coils of the relay are
+/// never set. A write in the middle of the two bits that differ is not tried.
+fn inputs(sim: &mut Sim) -> Faults {
+    let mut faults = Faults::new();
+    for pads in &STAGES {
+        let mut last = SAFE;
+        for (n, test) in [4, 0, 7, 3, 0xff, 0xfb, 4].into_iter().enumerate() {
+            let want = if test & AMPLIFIER != 0 { DC } else { SAFE };
+            let what = format!("{}: register 16 {test:02x}", pads[0]);
+            sim.step(n as u64 * 9_363);
+            let seen = sim.frame(pads, |sim| {
+                sim.write(TEST, test, 1);
+                sim.step(3 * FRAMES);
+            });
+            // `frames` begins with the select high.
+            let from = seen
+                .iter()
+                .position(|(_, p)| p[0] == 1 && p[1] == 0)
+                .unwrap_or(0);
+            match frames(&seen[from..]) {
+                Err(e) => faults.push(format!("{what}: {e}")),
+                Ok(list) => {
+                    let bytes: Vec<u8> = list.iter().map(|(_, byte)| *byte).collect();
+                    let turn = bytes.iter().position(|b| *b != last).unwrap_or(0);
+                    if bytes.len() < 2 || turn > 1 || bytes[turn..].iter().any(|b| *b != want) {
+                        faults.push(format!("{what}: got {bytes:02x?} after {last:02x}"));
+                    }
+                }
+            }
+            last = want;
+        }
+    }
+    faults
+}
+
 /// The offset of a channel: 3815 Hz, low for the value plus one of 65536, whole clocks of 8 ns.
 fn offset(sim: &mut Sim, channel: usize) -> Faults {
     let mut faults = Faults::new();
@@ -270,6 +310,10 @@ pub fn check(d: &Design) -> Result<(), String> {
             Box::new(|d| Ok(patterns(&mut start(d)?))),
         ),
         (
+            "input stages by register 16".to_string(),
+            Box::new(|d| Ok(inputs(&mut start(d)?))),
+        ),
+        (
             "clock of the ADC".to_string(),
             Box::new(|d| Ok(clock(&mut start(d)?))),
         ),
@@ -286,7 +330,7 @@ pub fn check(d: &Design) -> Result<(), String> {
         ));
         parts.push((
             format!("input stage {}", n + 1),
-            Box::new(move |d| stage(d, pads)),
+            Box::new(move |d| stage(d, pads, DC)),
         ));
     }
     run_parts(d, &parts)

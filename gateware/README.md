@@ -145,25 +145,45 @@ In `xo2/` it does all that is below, with six values of `--seed`; its clock of 6
 ## The second design
 
 `second.v` takes a capture, to find out on a device whether the clock of the ADC, the moment its data is taken, the memory and the read of the samples are right.
-It was not loaded into a scope yet; all below is from `xo2/`, with six values of `--seed`.
-Its clock of 125 MHz reaches 187 to 213 MHz and that of 62.5 MHz 96 to 104 MHz.
+All below is from `xo2/`, with six values of `--seed`, unless it says that it was seen on a device.
+Its clock of 125 MHz reaches 182 to 207 MHz and that of 62.5 MHz 99 to 107 MHz.
 
-- **The input stages** and the pads that are low or not driven are as in the first design: both inputs stay at GND, and no coil is ever set.
+- **The input stages** get one of two constant bytes, by bit 2 of register `16`:
+  `f0`, GND, as in the first design and from the start on, or `90`, DC and the gain of 500 mV/div.
+  Neither has a coil of the relay, so the relay stays where the firmware left it:
+  the gain is that of 500 mV/div only if the scope was at 500 mV/div or more before the load, and that of 10 mV/div otherwise.
+- **The pads** that are low or not driven are as in the first design.
   The one more pad that is not low is `PR5A`, the clock of the ADC of channel 1, 125 MHz all the time.
 - **A capture** begins with a write of register `17` and has 6144 samples of channel 1 at 125 MS/s, one a byte from address 0 on, with no trigger and no divider.
   Register `00` is `0c` while it is taken and `32` when it is complete, register `03` is 0 then, as the ring is full, and `a4 01` reads the samples:
   all as Hantek's.
   Hantek's design has the samples of one channel in the same order in `xo2 capture`.
-- **The offsets**, registers `0a` and `0c`, are as Hantek's, 3815 Hz, but in steps of 2: they move the trace while the inputs are at GND.
+- **The offsets**, registers `0a` and `0c`, are as Hantek's, 3815 Hz, but in steps of 2.
+  At GND they do not move the trace, as the ADC is off the amplifier there; with `90` they do.
 - **Register `16`** is not one of Hantek's:
   - Bit 0 inverts the clock of the ADC.
     The simulation does not know the delays from the clock to the data, 8 ns being the period, so which of the two is right is to be seen on a device.
     **[G]** Wrong bits show where the codes go through a power of 2, as 127 and 128, with codes far from both.
   - Bit 1 writes a pattern in place of the ADC, `a[7:0] ^ a[12:8]` at address `a`: if it is read right, a fault is not in the memory or in the read.
-- **Register `05`** reads `47 57 02 00 00 00 f2 00`.
+  - Bit 2 takes both input stages from GND to DC and 500 mV/div.
+- **Register `05`** reads `47 57 02 01 00 00 f2 00`.
+  The design before, of the commit `e83433c`, reads `47 57 02 00 00 00 f2 00` and has no bit 2 in register `16`.
 
-`ecppack` writes the start values of the block RAM with the commands `f6` and `b2`, which the check of the bitstream in hantek2xx2-fw (`src/bitstream.rs`) does not know yet:
-it refuses this design.
+`ecppack` writes the start values of the block RAM with the commands `f6` and `b2`, which the check of the bitstream in hantek2xx2-fw (`src/bitstream.rs`) takes only as `ecppack` writes them.
+
+Seen on a device, a 2C72 (2026-12-24), with the design of the commit `e83433c`, loaded into the SRAM by the firmware (`tools/check-gateware.py` of hantek2xx2-fw), the probes off:
+
+- It loads, start values of the block RAM included, and register `05` reads its version.
+  No relay was heard.
+- The pattern is right in all 6144 bytes, with both edges of the clock of the ADC.
+- At GND the codes are 13 to 17, the mean 15.3 with the clock as it is and 15.0 with it inverted, at every offset;
+  the open firmware has 12 to 16 there with Hantek's design.
+- Of 104448 samples with each edge none is outside 13 to 17, with 44568 passes between 15 and 16 with the clock as it is and 8205 with it inverted:
+  the five low bits change there.
+  The bits 5 to 7 did not change, so which edge is right is not found out.
+- After the power was off and on Hantek's design was back, and the UFM was as before.
+
+The design with bit 2 was not loaded into a scope yet.
 
 ## Loading the first design over JTAG
 
