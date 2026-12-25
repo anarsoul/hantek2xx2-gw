@@ -17,6 +17,12 @@
 //!   the cell that starts every counter here (INIT `f000`, no input) gives
 //!   the carry 0 and the next (`5555`, the lowest bit on A) toggles and
 //!   carries.
+//! - A half of the carry chain with INJECT1 `YES` gives the carry 1 where its
+//!   LUT4 gives 0, not the 0 of yosys's CCU2D. Hantek's configuration has it
+//!   in one place, the comparison of the divider of register 0f with its
+//!   counter, whose chain starts with 0 as all do: with yosys's 0 the two
+//!   would always be equal and the divider do nothing, and on a device it
+//!   divides. Guessed from that.
 //! - The RAM of a tile, not as prjtrellis has it for the ECP5: data bits 0
 //!   to 3 are the inputs A, B, C, D of the second LUT of slice C, the address
 //!   those of its first LUT. Hantek's configuration chains such RAMs output
@@ -877,7 +883,7 @@ impl Sim {
                     let l = (init[half] >> net.index(&a[half]) & 1) as u8;
                     if inject[half] {
                         net.set(f[half], l);
-                        c &= l;
+                        c |= l ^ 1;
                     } else {
                         net.set(f[half], l ^ c);
                         if l == 0 {
