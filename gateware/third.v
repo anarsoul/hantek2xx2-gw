@@ -1,7 +1,8 @@
 // The third gateware for a scope, which is to become the acquisition that the firmware works with in
-// place of Hantek's design: the clock of the capture with its divider, in board.v the input stages and the
-// offsets, and in capture.v the capture with its trigger. The input stages are at GND and the offsets in the
-// middle until the first write. It has no generator, and not the largest and smallest codes, register 0c.
+// place of Hantek's design: the clock of the capture with its divider, in board.v the input stages, the
+// offsets and the test signal, and in capture.v the capture with its trigger. Until the first write the input
+// stages are at GND, the offsets in the middle and the test signal low. It has no generator with a table, and
+// not the largest and smallest codes, register 0c.
 //
 // Registers that are written, as Hantek's unless it says so. One is taken whole with its last byte, and
 // not at all if there are fewer:
@@ -22,6 +23,7 @@
 //       is taken half a period earlier or later. Bit 2: the same for the half of channel 2. Bit 1: a pattern in
 //       place of the ADC, for the byte at address a of the ring a[7:0] ^ a[12:8]
 //   17  1 byte, starts a capture. Bit 0: an auto sweep. Bit 1: the roll
+//   18  4 bytes, the frequency of the test signal, a square wave, times 2^32 / 250 MHz
 //   c8 07  the divider of CLKOS less one, 3 to 63: CLKOS is 500 MHz divided by it
 // Registers that are read:
 //   00  status, as Hantek's; not complete from the write of register 17 on
@@ -46,7 +48,6 @@ module top(input clk25, input cs, input [7:0] adc1, input [7:0] adc2,
     .RST(1'b0), .STDBY(1'b0), .PHASESEL0(1'b0), .PHASESEL1(1'b0), .PHASEDIR(1'b0), .PHASESTEP(1'b0), .LOADREG(1'b0),
     .PLLWAKESYNC(1'b0), .RESETM(1'b0), .RESETC(1'b0), .RESETD(1'b0), .ENCLKOP(1'b1), .ENCLKOS(1'b1), .ENCLKOS2(1'b1), .ENCLKOS3(1'b0));
 
-  assign sync = 1'b0;
   // The clocks of the ADC, half a period apart as Hantek's, each low while its half is not used. A LUT
   // each: nextpnr has no way from a global net to a pad, and does not know the registers of the pads.
   wire on1, on2;
@@ -79,12 +80,14 @@ module top(input clk25, input cs, input [7:0] adc1, input [7:0] adc2,
   reg [15:0] beat = 0; reg beats = 0;
   always @(posedge clk) begin beat <= beat + 1; beats <= &beat; end
 
-  stages stages(.clk(clk), .beats(beats), .wrote({last && number == 5'h01, last && number == 5'h00}),
+  stages stages(.clk(clk), .t(beat[12:0]), .beats(beats), .wrote({last && number == 5'h01, last && number == 5'h00}),
     .word(word[7:0]), .sel({stage2_sel, stage1_sel}), .sck({stage2_clk, stage1_clk}),
     .sda({stage2_data, stage1_data}));
 
-  offsets offsets(.clk250(clk250), .clk(clk), .wrote({last && number == 5'h0c, last && number == 5'h0a}),
-    .word(word[15:0]), .pwm({offset2, offset1}));
+  wire [2:0] load;
+  arrive arrive(.clk250(clk250), .sent(sent), .number(number), .load(load));
+  offsets offsets(.clk250(clk250), .load(load[1:0]), .word(word[15:0]), .pwm({offset2, offset1}));
+  square square(.clk250(clk250), .load(load[2]), .word(word), .out(sync));
 
   // The switches of the ADC, and the test register. They change at no fixed moment of the capture.
   reg pattern = 0; reg [1:0] join = 0;

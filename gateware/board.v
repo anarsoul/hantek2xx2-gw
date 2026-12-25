@@ -1,5 +1,5 @@
 // What third.v sends to the board when a register is written: the bytes of the input stages, registers 00
-// and 01, and the offsets, registers 0a and 0c.
+// and 01, the offsets, registers 0a and 0c, and the test signal, register 18.
 
 // The input stages. A frame is as Hantek's, bit 7 first, 128 ns a bit, valid at the rising clock, the clock
 // low when the select goes up, and goes to a stage after each write of its register. Clock and data go
@@ -14,14 +14,13 @@
 // 102 ms, after the first write with a coil the stage gets its byte once more without them. A coil written
 // again and again does not make it longer, and none is sent until a byte without a coil has been
 // written. A byte with both of them, which the firmware never sends, goes out with neither.
-module stages(input clk, input beats,  // every 65536 clocks
+module stages(input clk, input [12:0] t, input beats,  // the time, and every 65536 clocks of it
   input [1:0] wrote, input [7:0] word,
   output reg [1:0] sel, output reg [1:0] sck, output reg [1:0] sda);
   initial begin sel = 2'b11; sck = 0; sda = 0; end
   localparam [7:0] SAFE = 8'hf0;       // DC and GND
 
-  reg [12:0] t = 0; reg again = 0;
-  always @(posedge clk) begin t <= t + 13'd1; again <= t == 13'd128; end
+  reg again = 0; always @(posedge clk) again <= t == 13'd128;
 
   // A stage whose byte is to be sent, and the one that is sent now.
   reg [1:0] due = 0;
@@ -65,62 +64,77 @@ module stages(input clk, input beats,  // every 65536 clocks
   end
 endmodule
 
+// What goes to 250 MHz: `load` tells for one clock that `word` is a new value of one of the registers, 0a, 0c
+// and 18 from bit 0 on. `sent` changes when a register has been written, `number` and `word` stand still from
+// before that until the next write 1.3 us later, and the value is taken some 30 ns after `sent`.
+module arrive(input clk250, input sent, input [4:0] number, output reg [2:0] load);
+  initial load = 0;
+  reg [2:0] sync = 0, is = 0; reg came = 0;
+  always @(posedge clk250) begin
+    sync <= {sync[1:0], sent};
+    came <= sync[2] ^ sync[1];
+    is <= {number == 5'h18, number == 5'h0c, number == 5'h0a};
+    load <= is & {3{came}};
+  end
+endmodule
+
 // The offsets, as Hantek's: a pulse train of 250 MHz / 65536, 3815 Hz, for each channel, low for the value
 // plus one clocks and high for the rest. In the middle until the first write.
 //
-// The pulse train is made as that of trial.v, one LUT between two flip-flops: a number goes through it two
-// bits at a time, part k of it k clocks after part 0. The value is taken at the end of a period, so that
-// none is made of two values, and has to stand still then: `closing` is high for the last 128 clocks of a
-// period, 512 ns, until after that. A write in this time waits for its end. It takes the number from `word`
-// then, which stands still for longer, until the next write 1.3 us later.
-module offsets(input clk250, input clk, input [1:0] wrote, input [15:0] word, output reg [1:0] pwm);
+// There is one LUT between two flip-flops: the count and the comparison go a bit at a time, the lowest first,
+// bit k of them k clocks after bit 0. An output is high while the count is above the value, and not from the
+// clock on in which they are equal: so a new value can come at any time, and the period in which it comes is
+// low for a time between those of the old and the new one, or as long as one of them. For the 16 clocks after
+// it, 64 ns, the bits may be of both.
+module offsets(input clk250, input [1:0] load, input [15:0] word, output reg [1:0] pwm);
   initial pwm = 0;
-  localparam [15:0] NEAR = 16'hfff5, MIDDLE = 16'h7fff;
-  wire [8:0] up, near; assign up[0] = 1'b1; assign near[0] = 1'b1;
-  reg [7:0] take = 0; reg [9:0] ends = 0; wire [3:0] ones; reg eighth = 0, last256 = 0, closing = 0;
+  localparam [15:0] MIDDLE = 16'h7fff;
+  wire [16:0] up; assign up[0] = 1'b1;
   genvar k, n;
-  generate for (k = 0; k < 8; k = k + 1) begin : count
-    reg [1:0] m = 0; reg c = 0, e = 0, is_near = 0;
-    if (k >= 4) assign ones[k - 4] = is_near;  // the high byte of NEAR is ff
-    if (k == 3) always @(posedge clk250) eighth <= m[1];
-    // The carry as a LUT of its own: yosys makes it of two in a row, to share one with is_near.
-    wire full; LUT4 #(.INIT(16'h8080)) carries(.A(m[0]), .B(m[1]), .C(up[k]), .D(1'b0), .Z(full));
-    always @(posedge clk250) begin
-      m <= {m[1] ^ (m[0] & up[k]), m[0] ^ up[k]};
-      c <= full;
-      is_near <= m == NEAR[2 * k +: 2];
-      e <= near[k] && is_near;
-    end
-    assign up[k + 1] = c; assign near[k + 1] = e;
+  generate for (k = 0; k < 16; k = k + 1) begin : count
+    reg m = 0, c = 0;
+    always @(posedge clk250) begin m <= m ^ up[k]; c <= m & up[k]; end
+    assign up[k + 1] = c;
   end endgenerate
-  always @(posedge clk250) begin
-    take <= {take[6:0], near[8]};
-    ends <= {ends[8:0], near[8]};
-    // Part 4 of the count goes to 0 first, 4 clocks after part 0, and the last part of the value is taken
-    // 3 clocks later: this is down on `clk` later than that.
-    last256 <= &ones;
-    closing <= last256 && eighth;
-  end
-
-  reg [1:0] closed = 0; always @(posedge clk) closed <= {closed[0], closing};
 
   generate for (n = 0; n < 2; n = n + 1) begin : channel
-    reg waits = 0; reg [15:0] value = MIDDLE;
-    always @(posedge clk) begin
-      if (wrote[n]) waits <= 1;
-      else if (!closed[1]) waits <= 0;
-      if (waits && !closed[1]) value <= word;
+    reg [15:0] value = MIDDLE;
+    reg first = 0, second = 0;     // a byte each, for a short way to the flip-flops
+    always @(posedge clk250) begin
+      first <= load[n]; second <= first;
+      if (first) value[7:0] <= word[7:0];
+      if (second) value[15:8] <= word[15:8];
     end
-    wire [8:0] hit; assign hit[0] = 1'b1;
-    for (k = 0; k < 8; k = k + 1) begin : part
-      reg [1:0] v = MIDDLE[2 * k +: 2]; reg same = 0, h = 0;
-      always @(posedge clk250) begin
-        if (take[k]) v <= value[2 * k +: 2];
-        same <= count[k].m == v;
-        h <= hit[k] && same;
-      end
-      assign hit[k + 1] = h;
+    wire [16:0] above; assign above[0] = 1'b0;  // the count is above the value, by the bits below k
+    for (k = 0; k < 16; k = k + 1) begin : part
+      reg h = 0;
+      always @(posedge clk250) h <= value[k] ? count[k].m & above[k] : count[k].m | above[k];
+      assign above[k + 1] = h;
     end
-    always @(posedge clk250) pwm[n] <= ~ends[9] & (hit[8] | pwm[n]);
+    always @(posedge clk250) pwm[n] <= above[16];
   end endgenerate
+endmodule
+
+// The test signal, a square wave: the top bit of a phase of 32 bits, to which the word of register 18 is
+// added every 4 ns, so the frequency is that word times 250 MHz / 2^32. Low until the first write.
+//
+// The phase is that of trial.v, one LUT between two flip-flops: bit k is k clocks behind bit 0. The bits of
+// a new word are taken a byte at a time, a clock after each other, and not bit k after k clocks, which would
+// need 28 flip-flops more: so the phase jumps when the frequency changes, and one half of a period has
+// another length. The same word written again changes nothing.
+module square(input clk250, input load, input [31:0] word, output out);
+  reg [3:0] take = 0;              // a byte of the word each
+  always @(posedge clk250) take <= {take[2:0], load};
+  wire [32:0] carry; assign carry[0] = 1'b0;
+  genvar k;
+  generate for (k = 0; k < 32; k = k + 1) begin : phase
+    reg s = 0, p = 0, c = 0;
+    always @(posedge clk250) begin
+      if (take[k / 8]) s <= word[k];
+      p <= p ^ s ^ carry[k];
+      c <= (p & s) | (p & carry[k]) | (s & carry[k]);
+    end
+    assign carry[k + 1] = c;
+  end endgenerate
+  assign out = phase[31].p;
 endmodule

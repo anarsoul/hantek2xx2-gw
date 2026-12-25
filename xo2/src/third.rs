@@ -1,26 +1,26 @@
 //! `xo2 third`: whether the third gateware for a scope, `gateware/third.v`, does what it does so far:
 //! the clock of the capture by `c8 07`, the captures with their samples and their trigger, the input stages
-//! with their relays, the offsets, and the version.
+//! with their relays, the offsets, the test signal, and the version.
 //!
 //! The ADC is one that gives a new code to both halves right after each rising edge of CLKOS. The simulation
 //! knows no delays: which edge of its clocks is the right one for a scope is not told here.
 
 use crate::design::{Design, kind};
-use crate::first::{OFFSETS, SAFE, STAGES, driven, frames, quiet, writes};
+use crate::first::{OFFSETS, SAFE, STAGES, driven, frames, writes};
 use crate::pins::ADC;
 use crate::run::start;
 use crate::second::{RING, differs, pattern, samples};
 use crate::sim::{CLKOS_DIVIDER, STEP_NS, Sig, Sim};
 use crate::trial::{
-    CLOCK as PULSE, Faults, PERIOD, Part, VALUES, addresses, paused, port_stays, pulses, run_parts,
-    same,
+    CLOCK as PULSE, Faults, PERIOD, Part, VALUES, addresses, codes, paused, phases, port_stays,
+    run_parts, same,
 };
 
 /// The clock of the ADC of channel 1, which is CLKOS, and that of the other half, half a period later.
 const CLOCK: &str = "PR5A";
 const CLOCK2: &str = "PT9B";
-/// The sync of the generator.
-const LOW: [&str; 1] = ["PR8C"];
+/// The test signal.
+const SYNC: &str = "PR8C";
 /// The switches of a channel on both halves, channel 1 and 2.
 const JOIN: [&str; 2] = ["PL3B", "PT9A"];
 const VERSION: [u8; 8] = [0x47, 0x57, 0x03, 0, 0, 0, 0xf3, 0];
@@ -45,6 +45,7 @@ const DIVIDER: u8 = 0x0f;
 const WAIT: u8 = 0x13;
 const TEST: u8 = 0x16;
 const START: u8 = 0x17;
+const SQUARE: u8 = 0x18;
 /// Bits of the register 02: the trigger is on channel 1, and a capture without a trigger.
 const SOURCE: u32 = 1;
 const FORCE: u32 = 4;
@@ -1193,98 +1194,152 @@ fn coils(sim: &mut Sim) -> Result<Faults, String> {
 /// The registers of the offsets.
 const OFFSET: [u8; 2] = [0x0a, 0x0c];
 
-/// The offsets of both channels, one after another: every value, from the one before it.
-fn offsets(sim: &mut Sim, values: &[u32]) -> Faults {
+/// A new value of an offset, and the steps from which and up to which it can come to the pad.
+struct Change {
+    from: u64,
+    to: u64,
+    value: u32,
+}
+
+/// Whether an offset, from `begin` on, where a period begins with 7fff, is low for its value plus one clocks
+/// of each period, and has the next value from one clock on, `MIXED` clocks aside in which it can be anything.
+fn changes(seen: &[(u64, u8)], begin: u64, end: u64, list: &[Change]) -> Faults {
+    /// The bits of the count and of the value go through the comparison one after another.
+    const MIXED: u64 = 20;
     let mut faults = Faults::new();
-    sim.divide_clkos(63);
-    // The middle until the first write.
-    let mut last = 0x7fff;
-    for &value in values {
-        for n in [0, 1] {
-            faults.extend(pulses(sim, (OFFSETS[n], OFFSET[n]), last, value));
+    let mut at = 0;
+    let mut level = |clock: u64| {
+        let step = begin + clock * PULSE + PULSE / 2;
+        while seen.get(at + 1).is_some_and(|next| next.0 <= step) {
+            at += 1;
         }
-        last = value;
+        seen[at].1
+    };
+    let clock = |step: u64| step.saturating_sub(begin) / PULSE;
+    let (mut old, mut start) = (0x7fff, 0);
+    for (n, change) in list.iter().enumerate() {
+        // Up to where the next one can come, or the end.
+        let stop = clock(list.get(n + 1).map_or(end, |next| next.from));
+        let (mut first, mut last) = (None, None);
+        for now in start..stop {
+            let (level, place) = (level(now), now % PERIOD);
+            if level != u8::from(place > u64::from(old)) {
+                first = first.or(Some(now));
+            }
+            if level != u8::from(place > u64::from(change.value)) {
+                last = Some(now);
+            }
+        }
+        let early = first.is_some_and(|first| first < clock(change.from));
+        let late = last.is_some_and(|last| last >= clock(change.to));
+        // Neither the old value nor the new one for longer than that.
+        let neither = matches!((first, last), (Some(a), Some(b)) if b >= a + MIXED);
+        if early || late || neither {
+            faults.push(format!(
+                "{old:04x} to {:04x} in {}: not the old one from the clock {first:?}, the new one after {last:?}",
+                change.value,
+                clock(change.from),
+            ));
+        }
+        (old, start) = (change.value, stop);
     }
     faults
 }
 
-/// The offsets written at every place around the end of a period, at once followed by another write: the
-/// period that begins there has the old value or the new one, and no mixture.
-fn closing(sim: &mut Sim, places: &[(u64, usize)]) -> Faults {
-    /// The steps of a write of 2 bytes.
-    const WRITE: u64 = 4 * 224 + 144;
-    /// How long before the end of the period the first place is, 5.2 us.
-    const EARLY: u64 = 2600;
-    let mut faults = Faults::new();
-    // Different in every part of 2 bits.
-    let values = [0x5555, 0xaaaa];
-    for register in OFFSET {
-        sim.write(register, values[1], 2);
-    }
+/// Both offsets with values written at places of the period that look random, each twice, and with other
+/// registers written at once after them.
+fn offsets(sim: &mut Sim, values: &[u32], seed: u64) -> Faults {
+    let mut random = Random(seed);
     // The clock of the capture has no part in this: slow, it takes less time to run.
     sim.divide_clkos(63);
-    let seen = sim.frame(&OFFSETS, |sim| sim.step(5 * PERIOD * PULSE / 2));
-    let falls: Vec<u64> = seen
-        .windows(2)
-        .filter(|two| two[0].1[0] == 1 && two[1].1[0] == 0)
-        .map(|two| two[1].0)
-        .collect();
-    let Some(&begin) = falls.last() else {
-        return vec!["no period".to_string()];
-    };
-    for (n, &(place, more)) in places.iter().enumerate() {
-        // The design asks its SPI slave for a byte every 4 clocks, and the period is a multiple of that: a
-        // transfer of an odd number of bytes moves this against the period.
-        if more > 0 {
-            sim.spi(&[0xff; 8][..more], 0);
-        }
-        let value = values[n % 2];
-        let mut end = begin + (sim.step_no - begin).next_multiple_of(PERIOD * PULSE);
-        if end < sim.step_no + WRITE + EARLY + 1000 {
-            end += PERIOD * PULSE;
-        }
-        let first = n / 2 % 2;
-        // One of them ends so many steps before the end of the period or after it, from `EARLY` on.
-        sim.step(end - sim.step_no - WRITE - EARLY + place);
-        let seen = sim.frame(&OFFSETS, |sim| {
-            sim.write(OFFSET[first], value, 2);
-            // At once another register, with the other bits.
-            sim.write(6, 0xffff ^ value, 2);
-            sim.write(OFFSET[1 - first], value, 2);
-            sim.write(6, 0xffff ^ value, 2);
-            sim.step(18 * PERIOD * PULSE / 10);
-        });
-        let [new, old] = [value, 0xffff ^ value].map(|v| u64::from(v) + 1);
-        for (channel, pad) in OFFSETS.iter().enumerate() {
-            let mut edges: Vec<(u64, u8)> = Vec::new();
-            for (at, levels) in &seen {
-                if edges
-                    .last()
-                    .is_none_or(|(_, last)| *last != levels[channel])
-                {
-                    edges.push((*at, levels[channel]));
+    let mut lists = [Vec::new(), Vec::new()];
+    let seen = sim.frame(&OFFSETS, |sim| {
+        // The first period begins with a fall.
+        sim.step(2 * PERIOD * PULSE);
+        for &value in values {
+            let first = random.next(2) as usize;
+            for channel in [first, 1 - first] {
+                let value = if channel == 0 { value } else { 0xffff ^ value };
+                for _ in 0..2 {
+                    let from = sim.step_no;
+                    sim.write(OFFSET[channel], value, 2);
+                    // 160 ns after the end of the transfer.
+                    let to = sim.step_no + 80;
+                    lists[channel].push(Change { from, to, value });
+                    sim.write(PRE, 0xffff ^ value, 2);
                 }
             }
-            let lows: Vec<u64> = edges
-                .windows(2)
-                .skip(1)
-                .filter(|two| two[0].1 == 0)
-                .map(|two| (two[1].0 - two[0].0) / PULSE)
-                .collect();
-            let turn = lows.iter().position(|low| *low == new);
-            let right = turn.is_some_and(|turn| {
-                turn < 2
-                    && lows[..turn].iter().all(|low| *low == old)
-                    && lows[turn..].iter().all(|low| *low == new)
+            // A period and some, and now and then a new value in the same one.
+            sim.step(match random.next(4) {
+                0 => random.next(PERIOD * PULSE / 4),
+                _ => (PERIOD + random.next(PERIOD)) * PULSE,
             });
-            if !right {
-                faults.push(format!(
-                    "{pad}, {place} and {more}: low for {lows:?}, {old} to {new}"
-                ));
-            }
+        }
+        sim.step(PERIOD * PULSE * 11 / 10);
+    });
+    let end = sim.step_no;
+    let mut faults = Faults::new();
+    for (channel, list) in lists.iter().enumerate() {
+        let levels: Vec<(u64, u8)> = seen.iter().map(|(at, pads)| (*at, pads[channel])).collect();
+        let fall = levels.windows(2).find(|two| two[0].1 == 1 && two[1].1 == 0);
+        let Some(begin) = fall.map(|two| two[1].0).filter(|at| *at < list[0].from) else {
+            faults.push(format!("{}: no period at the start", OFFSETS[channel]));
+            continue;
+        };
+        let found = changes(&levels, begin, end, list);
+        faults.extend(
+            found
+                .into_iter()
+                .map(|e| format!("{}: {e}", OFFSETS[channel])),
+        );
+    }
+    faults
+}
+
+/// The test signal: the top bit of a phase to which each of `steps` is added at every clock of 250 MHz. The same
+/// step again, a part of another one, and other registers change nothing.
+fn square(sim: &mut Sim, steps: &[u32], count: u64) -> Faults {
+    let mut faults = Faults::new();
+    sim.divide_clkos(63);
+    for &step in steps {
+        sim.write(SQUARE, step, 4);
+        sim.step(400);
+        let levels = codes(sim, &[SYNC], |sim| {
+            sim.step(count * PULSE / 2);
+            sim.write(SQUARE, step, 4);
+            sim.write(SQUARE, !step, 3);
+            sim.write(SQUARE ^ 1, !step, 4);
+            sim.write(OFFSET[0], !step, 2);
+            sim.step(count * PULSE / 2);
+        });
+        if phases(&levels, step, 1).is_none() {
+            let edges = levels.windows(2).filter(|two| two[0] != two[1]).count();
+            faults.push(format!(
+                "18 {step:08x}: not its square wave, {edges} edges in {} clocks",
+                levels.len()
+            ));
         }
     }
     faults
+}
+
+/// The test signal is low until its register is written, whatever else is.
+fn square_waits(sim: &mut Sim) -> Faults {
+    let seen = sim.frame(&[SYNC], |sim| {
+        for register in (0..=255).filter(|register| *register != SQUARE) {
+            sim.write(register, 0xffff_ffff, 4);
+        }
+        let mut table = vec![0x50, 0];
+        table.extend([0xa8, SQUARE, 0xff, 0xff].repeat(256));
+        sim.spi(&table, 0);
+        sim.write(SQUARE, 0xffff_ffff, 3);
+        sim.read(SQUARE, 4);
+        sim.step(4000);
+    });
+    if seen.iter().any(|(_, pads)| pads[0] != 0) {
+        return vec![format!("{SYNC} moves without a write of 18")];
+    }
+    Faults::new()
 }
 
 /// A few captures, for `paused`.
@@ -1304,8 +1359,7 @@ fn little(sim: &mut Sim) -> Faults {
 
 /// Runs all parts and prints what is wrong.
 pub fn check(d: &Design) -> Result<(), String> {
-    let mut more = LOW.to_vec();
-    more.extend([CLOCK, CLOCK2]);
+    let mut more = vec![SYNC, CLOCK, CLOCK2];
     more.extend(JOIN);
     let sim = start(d)?;
     driven(&sim, &more, "gateware/third.v")?;
@@ -1381,8 +1435,8 @@ pub fn check(d: &Design) -> Result<(), String> {
             Box::new(|d| found(stages(&mut start(d)?))),
         ),
         (
-            "pads that stay low".to_string(),
-            Box::new(|d| quiet(d, &LOW)),
+            "test signal before a write".to_string(),
+            Box::new(|d| Ok(square_waits(&mut start(d)?))),
         ),
     ];
     // 125 MHz, 100 MHz, 10 MHz and the slowest clock.
@@ -1419,24 +1473,53 @@ pub fn check(d: &Design) -> Result<(), String> {
             Box::new(move |d| Ok(waits(&mut start(d)?, wait))),
         ));
     }
-    for values in VALUES.chunks(3) {
+    // Those of the trial, and others.
+    let mut random = Random(18);
+    let mut values = VALUES.to_vec();
+    values.resize_with(36, || random.next(1 << 16) as u32);
+    for (n, values) in values.chunks(6).enumerate() {
+        let values = values.to_vec();
         parts.push((
             format!("offsets, {:04x} and on", values[0]),
-            Box::new(move |d| Ok(offsets(&mut start(d)?, values))),
+            Box::new(move |d| Ok(offsets(&mut start(d)?, &values, n as u64))),
         ));
     }
-    // Every 16 ns around the end of the period, where the value is taken, and wider apart elsewhere.
-    let places: Vec<(u64, usize)> = (0..2560)
-        .step_by(320)
-        .chain((2560..=2696).step_by(8))
-        .chain((2720..3100).step_by(64))
-        .flat_map(|place| [(place, 0), (place, 1)])
-        .collect();
-    let places: Vec<Vec<(u64, usize)>> = places.chunks(18).map(<[_]>::to_vec).collect();
-    for (n, places) in places.into_iter().enumerate() {
+    // 1.3 kHz, 2.5 kHz and 1 kHz, long enough for the lowest bit of the step to show, and faster ones up to
+    // half of the clock and above.
+    let slow: [(&[u32], u64); 3] = [
+        (&[0x5555], 250_000),
+        (&[0xaaaa], 160_000),
+        (&[17179], 300_000),
+    ];
+    let fast: [(&[u32], u64); 2] = [
+        (
+            &[
+                1,
+                1_717_987,
+                17_179_869,
+                171_798_692,
+                0x00ff_00ff,
+                0x0f0f_0f0f,
+            ],
+            12_000,
+        ),
+        (
+            &[
+                0x0aaa_aaaa,
+                0x0555_5555,
+                0x5555_5555,
+                0xaaaa_aaaa,
+                0x7fff_ffff,
+                0x8000_0000,
+                u32::MAX,
+            ],
+            6000,
+        ),
+    ];
+    for (steps, count) in slow.into_iter().chain(fast) {
         parts.push((
-            format!("offsets at the end of a period, {}", n + 1),
-            Box::new(move |d| Ok(closing(&mut start(d)?, &places))),
+            format!("test signal, 18 {:08x} and on", steps[0]),
+            Box::new(move |d| Ok(square(&mut start(d)?, steps, count))),
         ));
     }
     run_parts(d, &parts)

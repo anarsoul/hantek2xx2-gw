@@ -14,7 +14,7 @@ Started on 2026-12-23.
 - `second.v`, `second.lpf`: a capture of channel 1 without a trigger, see "The second design".
 - `third.v`, `third.lpf`: the acquisition for the firmware, see "The third design".
 - `capture.v`: the capture of the third design, with its trigger and the ring of samples.
-- `board.v`: the input stages and the offsets of the third design.
+- `board.v`: the input stages, the offsets and the test signal of the third design.
 - `spi.v`: the EFB with its SPI slave and the framing of the registers, used by all four, and for the third the divider of CLKOS, `c8 07`.
 - `nextpnr-efb.patch`: what nextpnr lacks for the EFB, see below.
 - `test.sh`: builds the four designs with the seeds that it is given and checks each result, see "Checking it".
@@ -204,13 +204,13 @@ Seen on the same 2C72 (2026-12-24) with the design of the commit `5126341`, load
 ## The third design
 
 `third.v` is to become the acquisition that the firmware works with in place of Hantek's design.
-It has the clock of the capture, the input stages, the offsets, and the capture with its trigger.
-It has no test signal yet, no generator, and not the largest and smallest codes, register `0c`.
+It has the clock of the capture, the input stages, the offsets, the test signal, and the capture with its trigger.
+It has no generator with a table, and not the largest and smallest codes, register `0c`.
 All below is from `xo2/`, with six values of `--seed`; it was not loaded into a scope.
-The clock of the capture, which has to pass at 125 MHz, reaches 141 to 156 MHz, that of the offsets, 250 MHz, 295 to 333 MHz, and that of the registers, 62.5 MHz, 95 to 103 MHz.
-It has 885 of the 1280 flip-flops, 975 of the 1280 LUTs and 6 of the 7 block RAMs.
+The clock of the capture, which has to pass at 125 MHz, reaches 135 to 152 MHz, that of the offsets and the test signal, 250 MHz, 256 to 321 MHz, and that of the registers, 62.5 MHz, 93 to 102 MHz.
+It has 875 of the 1280 flip-flops, 1045 of the 1280 LUTs and 6 of the 7 block RAMs.
 The placer of nextpnr is told to look more at the delays, `--placer-heap-timingweight 25 --placer-heap-critexp 3`:
-of eight seeds the slowest had 134 MHz with that and 125 MHz without it.
+before the test signal was added, the slowest of eight seeds had 134 MHz with that and 125 MHz without it.
 
 - **`c8 07`** writes the divider of CLKOS less one, as in Hantek's design: CLKOS is 500 MHz / 4 when the design is loaded, and 500 MHz / 5 after `c8 07 04`.
 - Only 3 to 63 are taken.
@@ -240,7 +240,13 @@ of eight seeds the slowest had 134 MHz with that and 125 MHz without it.
   A byte with both coils goes out with neither.
   The design cannot do this while the FPGA is loaded or without its clock.
 - **The offsets**, registers `0a` and `0c`, have all 16 bits at 250 MHz, as Hantek's: 3815 Hz, low for the value plus one clocks of 4 ns.
-  They are in the middle, `7fff`, until the first write, and a new value begins with a period.
+  They are in the middle, `7fff`, until the first write.
+  A new value counts at once: the period in which it comes is low for a time between those of the old and the new one, or as long as one of them.
+- **The test signal**, `PR8C`, is a square wave of the frequency in register `18`, times 2^32 / 250 MHz, as Hantek's generator has it.
+  It is low until the first write, and does not depend on bit 6 of register `02`.
+  A new frequency begins with one half of a period of another length; the same one written again changes nothing.
+  **[G]** That the output of a 2C model has its test signal from this pad:
+  Hantek's design puts the sign of its table there, and the sign of the table is what came out of a 2C72.
 - **With one channel** a sample is a byte, and the capture ends with a whole pair: one sample more is taken if it has to be.
 - **The ring** has the order of Hantek's: channel 1 at the even addresses with both channels on, and with the interleaved sampling the half of channel 2 there, whichever channel it samples.
   Nothing is written after the last sample.
@@ -266,14 +272,27 @@ of eight seeds the slowest had 134 MHz with that and 125 MHz without it.
 What stands still for long needs no flip-flops on its way: the logic between the bytes of a register and the capture has 40 ns or more, and nextpnr gives its delay as "Max delay".
 Look at that number after a change: it is 9 to 11 ns.
 
-An offset goes to the clock of 250 MHz at the end of a period, and does not change in the last 512 ns of one.
+The offsets and the frequency of the test signal go to the clock of 250 MHz in the same way as a register to the capture, some 40 ns after the write.
 
 The long counters are split in two or more: the low byte counts at every clock, and the rest some clocks after it, when it goes round.
 In one piece, with the choice of a new value behind the carry chain, they were the slowest paths, and the clock passed with some of the seeds only.
+The upper 24 bits of the divider have 256 clocks for that, and go round a bit at a time: no carry chain, and no second copy of them.
 
-**Few flip-flops with a clock enable or a reset of their own cost more than their number.**
-Those of a slice share both, and with 86 different sets nextpnr found no place for a flip-flop with three seeds of six, at 65 % of the flip-flops.
-`test.sh` has yosys make a clock enable or a reset of a flip-flop only where three or more share it (`dfflegalize -mince 3 -minsrst 3`), and logic of the others.
+**nextpnr finds no place long before the flip-flops are used up.**
+With the test signal added to what was there before, no seed of six had a place for all, at 77 % of the flip-flops and 81 % of the LUTs.
+What matters, by the source of nextpnr:
+
+- The 8 flip-flops of a tile share the clock and the reset, and one without a reset counts as another reset; the 2 of a slice share the clock enable.
+- A flip-flop with a LUT before it is placed first and stays, and one alone cannot push it away.
+  With pairs of another clock in every tile there is no place for one alone.
+
+What helped:
+
+- `test.sh` has yosys make no resets for this design, but logic, and clock enables only where three or more flip-flops share one (`dfflegalize -mince 3 -minsrst 100`).
+- The codes wait for the comparator in the RAM of LUTs, not in 48 flip-flops alone.
+- The offsets are compared with the count by which is larger, a bit at a time, and need no second copy of the value for the end of a period.
+- A signal that loads 32 flip-flops at 250 MHz goes to a byte of them at a time, a clock after each other.
+  Copies of it made in the same clock yosys makes one again, and the way was too long.
 
 ## Loading the first design over JTAG
 

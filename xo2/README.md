@@ -55,8 +55,8 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
   every sample and the place of the edge in captures of random signals with random settings, against the rules of Hantek's comparator;
   a start from every state, reads while a roll runs, and registers written in part or twice;
   the wait of an auto sweep;
-  the frames of the input stages for every byte, the coils of the relays when nobody takes them back, and the offsets, also when they are written at the end of a period;
-  that no other register of the EFB can be written with `c8`, that the PLL has its port on (`PLL_USE_WB`), and with `first.rs` the pads that stay low.
+  the frames of the input stages for every byte, the coils of the relays when nobody takes them back, the offsets with values written at any place of a period, and the test signal at every clock;
+  that no other register of the EFB can be written with `c8`, that the PLL has its port on (`PLL_USE_WB`), and that it drives no other pad.
 - `main.rs`: the command line, `xo2 trace`, `xo2 sim`, `xo2 cdc`, `xo2 select`, `xo2 capture`, `xo2 run`, `xo2 trial`, `xo2 first`, `xo2 second` and `xo2 third`.
 
 The first version was in Python (`tools/xo2trace.py`, `tools/xo2sim.py`).

@@ -54,15 +54,16 @@ build() {
     "$xo2" "$design" "$name.config" --db "$db"
 }
 
-# The third is in more than one file. nextpnr finds no place for all of its flip-flops with some seeds if yosys
-# gives clock enables and resets of their own to one or two of them: those of a slice share both. So the
-# flip-flops are made a step early, where the least number can be told, 3. The cells are those that
+# The third is in more than one file. nextpnr finds no place for all of its flip-flops if yosys gives resets of
+# their own to some of them, or clock enables to one or two: the 8 of a tile share the clock and the reset for
+# it, and the 2 of a slice the enable. So the flip-flops are made a step early, where the least number that is
+# worth it can be told: 3 for an enable, and more than there are for a reset. The cells are those that
 # synth_lattice asks for.
 synthesize() {
     design=$1
     synth="synth_lattice -family xo2 -top top"
     if [ "$design" = third ]; then
-        yosys -q -p "$synth -run :map_ffs; opt_clean; dfflegalize -mince 3 -minsrst 3 \
+        yosys -q -p "$synth -run :map_ffs; opt_clean; dfflegalize -mince 3 -minsrst 100 \
             -cell \$_DFF_?_ 01 -cell \$_DFF_?P?_ r -cell \$_SDFF_?P?_ r \
             -cell \$_DFFE_??_ 01 -cell \$_DFFE_?P??_ r -cell \$_SDFFE_?P??_ r; \
             $synth -run map_ffs: -json $out/$design.json" \

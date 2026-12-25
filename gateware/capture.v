@@ -98,23 +98,26 @@ module capture(input clk,
   reg [8:0] count = ~9'd0; reg last = 1;
   wire due = count[8] && last;
   reg tick = 0;                    // a clock later: a sample is taken
-  // `rounds` is counted some clocks after the turn, and `last` tells 4 clocks after it whether it is the
-  // last one: that is long before the 256 clocks are over.
-  reg [23:0] rounds = 0, fewer = 0; reg [5:0] gone = 0; reg [3:0] turn = 0;
+  // After each turn but the last there are 256 clocks to count `rounds` down: it goes round by a bit in 24 of
+  // them, the lowest first, and comes back less one. `last` is told then, whether nothing is left. That needs
+  // neither a carry chain nor a second copy of the 24 bits.
+  reg [23:0] rounds = 0; reg turning = 0, shift = 0, borrow = 0, left = 0, ended = 0;
+  wire window = turning && count[7:5] == 3'd7 && count[4:3] != 2'd3;  // 247 to 224
+  wire less = rounds[0] ^ borrow;
   always @(posedge clk) begin
     if (anew) count <= ~9'd0;
     else if (count[8]) count <= last ? low : 9'd254;
     else count <= count - 9'd1;
     tick <= due && !anew;          // none of the time before a start
-    turn <= anew || due ? 4'd0 : {turn[2:0], count[8]};
-    fewer <= rounds - 24'd1;
-    if (due) rounds <= high;
-    else if (turn[0]) rounds <= fewer;
-    gone <= {rounds[23:20] == 0, rounds[19:16] == 0, rounds[15:12] == 0, rounds[11:8] == 0,
-      rounds[7:4] == 0, rounds[3:0] == 0};
+    if (anew) turning <= 0; else if (count[8]) turning <= !last;
+    shift <= window;
+    ended <= shift && !window && !count[8];
+    if (due) rounds <= high; else if (shift) rounds <= {less, rounds[23:1]};
+    if (count[8]) begin borrow <= 1; left <= 0; end
+    else if (shift) begin borrow <= borrow && !rounds[0]; left <= left || less; end
     if (anew) last <= 1;
     else if (due) last <= flat;
-    else if (turn[3]) last <= &gone;
+    else if (ended) last <= !left;
   end
 
   // The codes, and the comparator, which looks at every one of them, whatever the divider leaves. It is up
@@ -126,7 +129,15 @@ module capture(input clk,
   // It goes on in every state. In the clock after `event` a sample is that of the same code: `late` is
   // the codes 3 clocks later.
   reg [7:0] code1 = 0, code2 = 0, looked = 0;
-  reg [15:0] late1 = 0, late2 = 0, late = 0;
+  // The RAM of LUTs holds them for that time: 48 flip-flops alone, one after another, left nextpnr no place
+  // for others.
+  (* ram_style = "distributed", no_rw_check *) reg [15:0] held [0:3];
+  reg [1:0] place = 0; reg [15:0] late;
+  always @(posedge clk) begin
+    place <= place + 2'd1;
+    held[place] <= {code2, code1};
+    late <= held[place ^ 2'd2];
+  end
   reg above = 0, passed = 0, below = 0;  // at `highest` or above, at `level` or above, below `lowest`
   reg up = 0, armed = 0;
   wire goes_up = above || (passed && armed), goes_down = below || (!passed && armed);
@@ -135,7 +146,6 @@ module capture(input clk,
   always @(posedge clk) begin
     code1 <= adc1; code2 <= adc2;
     looked <= source ? code1 : code2;
-    late1 <= {code2, code1}; late2 <= late1; late <= late2;
     above <= looked >= highest; passed <= looked >= level; below <= looked < lowest;
     up <= up_next;
     armed <= (up_next ? above : below) || (armed && up_next == up);
@@ -197,7 +207,8 @@ module capture(input clk,
   reg [15:0] data = 0;
   reg [2:0] state = 4;
   // In two parts of 6 bits, a carry chain each: the pair 3071, the last of the ring, is 47 and 63.
-  reg [5:0] at_low = 0, at_high = 0; reg full = 0, top = 0, round = 0;
+  // The high part changes once in 64 pairs: `next_high`, what comes after it, is there long before.
+  reg [5:0] at_low = 0, at_high = 0, next_high = 1; reg full = 0, top = 0, round = 0;
   wire [11:0] at = {at_high, at_low};
   reg [12:0] edge_at = 0;
   reg [1:0] heard = 0;
@@ -210,11 +221,12 @@ module capture(input clk,
     odd1 <= single ? half : interleaved && source;
     state <= roll ? 3'd0 : before ? 3'd1 : waits ? 3'd2 : after ? 3'd3 : 3'd4;
     top <= at_high == 6'd47;
+    next_high <= top ? 6'd0 : at_high + 6'd1;
     if (start1) begin at_low <= 0; at_high <= 0; full <= 0; round <= 0; heard <= heard + 2'd1; end
     else if (whole1) begin
       at_low <= at_low + 6'd1;
       full <= at_low == 6'd62;
-      if (full) at_high <= top ? 6'd0 : at_high + 6'd1;
+      if (full) at_high <= next_high;
       if (full && top) round <= 1;
     end
     if (trigger1) edge_at <= {at, odd1};

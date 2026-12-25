@@ -190,9 +190,9 @@ fn memory(sim: &mut Sim) -> Faults {
     faults
 }
 
-/// The codes of the DAC at every clock of 250 MHz during `transfer` and the 3 us after it.
-fn codes(sim: &mut Sim, transfer: impl FnOnce(&mut Sim)) -> Vec<u32> {
-    let seen = sim.frame(&DAC, transfer);
+/// The numbers on `pads`, bit 0 first, at every clock of 250 MHz during `transfer` and the 3 us after it.
+pub(crate) fn codes(sim: &mut Sim, pads: &[&str], transfer: impl FnOnce(&mut Sim)) -> Vec<u32> {
+    let seen = sim.frame(pads, transfer);
     let end = sim.step_no;
     let code = |pads: &[u8]| {
         let bits = pads.iter().enumerate();
@@ -212,13 +212,14 @@ fn codes(sim: &mut Sim, transfer: impl FnOnce(&mut Sim)) -> Vec<u32> {
 }
 
 /// The phases that the first of `codes` can have had, from the first to before the last, as what is
-/// above its code, if all of them are the top 12 bits of a phase that `step` is added to.
-fn phases(codes: &[u32], step: u32) -> Option<(i64, i64)> {
-    let (mut from, mut to) = (0, 1 << 20);
-    let mut phase = codes[0] << 20;
+/// above its code, if all of them are the top `bits` bits of a phase that `step` is added to.
+pub(crate) fn phases(codes: &[u32], step: u32, bits: u32) -> Option<(i64, i64)> {
+    let below = 32 - bits;
+    let (mut from, mut to) = (0, 1 << below);
+    let mut phase = codes[0] << below;
     for &code in codes {
-        let off = i64::from((code << 20).wrapping_sub(phase) as i32);
-        (from, to) = (from.max(off), to.min(off + (1 << 20)));
+        let off = i64::from((code << below).wrapping_sub(phase) as i32);
+        (from, to) = (from.max(off), to.min(off + (1 << below)));
         if from >= to {
             return None;
         }
@@ -230,7 +231,8 @@ fn phases(codes: &[u32], step: u32) -> Option<(i64, i64)> {
 /// Whether `codes` are a phase with the step `a` up to one clock and with `b` from it on.
 fn one_change(codes: &[u32], a: u32, b: u32) -> bool {
     (1..codes.len() - 1).any(|n| {
-        let (Some(before), Some(after)) = (phases(&codes[..=n], a), phases(&codes[n..], b)) else {
+        let (Some(before), Some(after)) = (phases(&codes[..=n], a, 12), phases(&codes[n..], b, 12))
+        else {
             return false;
         };
         // The phase at the clock n, by what was before it and by what comes after it.
@@ -245,13 +247,13 @@ fn ramp(sim: &mut Sim, step: u32) -> Faults {
     let mut faults = Faults::new();
     sim.write(STEP, step, 4);
     sim.step(200);
-    let steady = codes(sim, |sim| sim.step(8000));
-    if phases(&steady, step).is_none() {
+    let steady = codes(sim, &DAC, |sim| sim.step(8000));
+    if phases(&steady, step, 12).is_none() {
         let first = &steady[..steady.len().min(8)];
         faults.push(format!("step {step:08x}: not its ramp, {first:03x?}"));
     }
     let next = step.rotate_left(9) ^ 0x01000193;
-    let turn = codes(sim, |sim| sim.write(STEP, next, 4));
+    let turn = codes(sim, &DAC, |sim| sim.write(STEP, next, 4));
     if turn.len() < 3 || !one_change(&turn, step, next) {
         faults.push(format!("step {step:08x} to {next:08x}: not one change"));
     }
@@ -444,11 +446,11 @@ mod tests {
     fn ramps() {
         for step in STEPS {
             let codes = made(step, step, 0);
-            assert!(phases(&codes, step).is_some());
-            assert!(phases(&codes, step ^ 1 << 24).is_none());
+            assert!(phases(&codes, step, 12).is_some());
+            assert!(phases(&codes, step ^ 1 << 24, 12).is_none());
             let mut odd = codes;
             odd[100] ^= 0x10;
-            assert!(phases(&odd, step).is_none());
+            assert!(phases(&odd, step, 12).is_none());
         }
     }
 

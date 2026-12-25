@@ -6,7 +6,6 @@ In this order.
 - Give the generator of the trial what Hantek's has and it has not: the wave table, the amplitude and the offset, at 250 MHz at the speed grade `-4`.
   The block RAM and the multiplication are what is slow there, and were not tried.
 - Finish the acquisition of our own gateware, `gateware/third.v`: "The third design" in [gateware/README.md](gateware/README.md).
-  - The test signal: a square wave from register `18`.
   - Each half of the ADC is taken at the edge of the clock that suits it.
     For channel 1 both edges do, by a level that stands still ("The second design" in [gateware/README.md](gateware/README.md));
     a fast signal and channel 2 are to be tried, with register `16`.
