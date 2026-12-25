@@ -162,7 +162,8 @@ Its clock of 125 MHz reaches 182 to 207 MHz and that of 62.5 MHz 99 to 107 MHz.
   At GND they do not move the trace, as the ADC is off the amplifier there; with `90` they do.
 - **Register `16`** is not one of Hantek's:
   - Bit 0 inverts the clock of the ADC.
-    The simulation does not know the delays from the clock to the data, 8 ns being the period, so which of the two is right is to be seen on a device.
+    The simulation does not know the delays from the clock to the data, 8 ns being the period, so which of the two is right is to be seen on a device:
+    both are, see below.
     **[G]** Wrong bits show where the codes go through a power of 2, as 127 and 128, with codes far from both.
   - Bit 1 writes a pattern in place of the ADC, `a[7:0] ^ a[12:8]` at address `a`: if it is read right, a fault is not in the memory or in the read.
   - Bit 2 takes both input stages from GND to DC and 500 mV/div.
@@ -180,10 +181,22 @@ Seen on a device, a 2C72 (2026-12-24), with the design of the commit `e83433c`, 
   the open firmware has 12 to 16 there with Hantek's design.
 - Of 104448 samples with each edge none is outside 13 to 17, with 44568 passes between 15 and 16 with the clock as it is and 8205 with it inverted:
   the five low bits change there.
-  The bits 5 to 7 did not change, so which edge is right is not found out.
+  The bits 5 to 7 did not change.
 - After the power was off and on Hantek's design was back, and the UFM was as before.
 
-The design with bit 2 was not loaded into a scope yet.
+Seen on the same 2C72 (2026-12-24) with the design of the commit `5126341`, loaded the same way after the firmware had set 500 mV/div, nothing at the inputs, with bit 2 of register `16` set:
+
+- The offset moves the code over the whole range, 0 to 255, up as it goes up, 5.2 steps of the DAC to a code, with 128 at 33390.
+  The zero calibration of the open firmware and the UFM of Hantek have that middle and that slope too.
+- **Both edges of the clock of the ADC are right**: in 755712 samples with each, all eight bits changed 4726 times with the clock as it is and 7878 times with it inverted, between 127 and 128, and no code was off as a wrong bit would make it.
+  So the data stands still at both moments, 4 ns apart.
+  The level was a constant one with its noise: a fast signal was not tried.
+- Some codes nearly never come, the same ones with both edges: `86` not once, few of `a5` to `a7`.
+  "7a" in `docs/quirks.md` has that of Hantek's design.
+- Single samples are 7 to 9 codes off now and then, 22 in the 786432 of the captures over the whole range, with both edges.
+  Those of one capture are a multiple of 102 samples apart, 816 ns or 1.2 MHz.
+  **[G]** They come from outside the ADC, such as a converter of the power supply.
+- No relay was heard, Hantek's design was back after the power was off and on, and the UFM was as before.
 
 ## Loading the first design over JTAG
 
