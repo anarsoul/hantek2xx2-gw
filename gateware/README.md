@@ -1,4 +1,4 @@
-# A gateware of our own: a trial of the tools and a first design
+# A gateware of our own: a trial of the tools and the first designs
 
 What it takes to write a configuration for the FPGA of the scope in place of Hantek's.
 Started on 2026-12-23.
@@ -11,9 +11,10 @@ Started on 2026-12-23.
   It is not a gateware for the scope: do not load it into one.
   It does not drive the input stages, see "The first design".
 - `first.v`, `first.lpf`: the first design to load into a scope, see "The first design".
-- `spi.v`: the EFB with its SPI slave and the framing of the registers, used by both.
+- `second.v`, `second.lpf`: a capture of channel 1 without a trigger, see "The second design".
+- `spi.v`: the EFB with its SPI slave and the framing of the registers, used by all three.
 - `nextpnr-efb.patch`: what nextpnr lacks for the EFB, see below.
-- `test.sh`: builds both designs with the seeds that it is given and checks each result, see "Checking it".
+- `test.sh`: builds the three designs with the seeds that it is given and checks each result, see "Checking it".
 
 ## Building it
 
@@ -37,14 +38,14 @@ and `xo2 run` or `xo2 trial` on `trial2.config`.
 
     gateware/test.sh prjtrellis-db 1 2 3 4 5 6
 
-builds both designs with each of these values of `--seed`, four at a time, 50 s for these six, and ends with 1 if a clock does not pass or `xo2 trial` or `xo2 first` finds a fault.
+builds the three designs with each of these values of `--seed`, four at a time (78 s for these six with `JOBS=6`), and ends with 1 if a clock does not pass or `xo2 trial`, `xo2 first` or `xo2 second` finds a fault.
 `DESIGNS=first` builds only that one, and `JOBS` sets how many are built at a time.
 The bitstream of `first` with the seed 1 is `target/gateware/first-1.bit`.
 `NEXTPNR` names nextpnr if it is not in the `PATH`, and `CHIPDB` its file `chipdb-LCMXO2-1200.bin` if it does not find that.
 CI does not run it: it has neither the patched nextpnr nor the database.
 
 `xo2 trial` checks what is under "What was found" of the registers, the block RAM, the generator and the pulse train; the simulation knows no delays.
-`xo2 first` checks what is under "The first design".
+`xo2 first` checks what is under "The first design", and `xo2 second` what is under "The second design".
 
 `xo2 run` does the steps of its command line with any configuration that has the chip select on `PB4C`, Hantek's too:
 
@@ -125,7 +126,7 @@ The bytes before the `|` came back with those that were sent, the ones after it 
 ## The first design
 
 `first.v` keeps the board quiet and shows that it runs, nothing else: no capture, no trigger, no generator, and a write of any register changes nothing.
-In `xo2/` it does all that is below, with six values of `--seed`; its clock of 62.5 MHz reaches 142 to 166 MHz.
+In `xo2/` it does all that is below, with six values of `--seed`; its clock of 62.5 MHz reaches 136 to 158 MHz.
 
 - **The input stages** get the byte `f0`, DC and GND, every 131 us, the first time some 3 us after the start.
   The bits 0 and 3, the coils of the relay, are never set.
@@ -140,6 +141,29 @@ In `xo2/` it does all that is below, with six values of `--seed`; its clock of 6
   The design is for a 2C; on a 2D it was not thought through.
 - **Register 05** reads `47 57 01 00 00 00 f1 00`, "GW" and the number of the design; Hantek's begins with `02 00`.
   Every other register reads 0.
+
+## The second design
+
+`second.v` takes a capture, to find out on a device whether the clock of the ADC, the moment its data is taken, the memory and the read of the samples are right.
+It was not loaded into a scope yet; all below is from `xo2/`, with six values of `--seed`.
+Its clock of 125 MHz reaches 187 to 213 MHz and that of 62.5 MHz 96 to 104 MHz.
+
+- **The input stages** and the pads that are low or not driven are as in the first design: both inputs stay at GND, and no coil is ever set.
+  The one more pad that is not low is `PR5A`, the clock of the ADC of channel 1, 125 MHz all the time.
+- **A capture** begins with a write of register `17` and has 6144 samples of channel 1 at 125 MS/s, one a byte from address 0 on, with no trigger and no divider.
+  Register `00` is `0c` while it is taken and `32` when it is complete, register `03` is 0 then, as the ring is full, and `a4 01` reads the samples:
+  all as Hantek's.
+  Hantek's design has the samples of one channel in the same order in `xo2 capture`.
+- **The offsets**, registers `0a` and `0c`, are as Hantek's, 3815 Hz, but in steps of 2: they move the trace while the inputs are at GND.
+- **Register `16`** is not one of Hantek's:
+  - Bit 0 inverts the clock of the ADC.
+    The simulation does not know the delays from the clock to the data, 8 ns being the period, so which of the two is right is to be seen on a device.
+    **[G]** Wrong bits show where the codes go through a power of 2, as 127 and 128, with codes far from both.
+  - Bit 1 writes a pattern in place of the ADC, `a[7:0] ^ a[12:8]` at address `a`: if it is read right, a fault is not in the memory or in the read.
+- **Register `05`** reads `47 57 02 00 00 00 f2 00`.
+
+`ecppack` writes the start values of the block RAM with the commands `f6` and `b2`, which the check of the bitstream in hantek2xx2-fw (`src/bitstream.rs`) does not know yet:
+it refuses this design.
 
 ## Loading the first design over JTAG
 

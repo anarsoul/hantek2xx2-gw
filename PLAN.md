@@ -5,6 +5,11 @@ In this order.
 - Send the patch of nextpnr to its authors, and keep the tools somewhere that `cargo clean` does not empty: they were built in `target/tools/` of hantek2xx2-fw.
 - Give the generator of the trial what Hantek's has and it has not: the wave table, the amplitude and the offset, at 250 MHz at the speed grade `-4`.
   The block RAM and the multiplication are what is slow there, and were not tried.
+- Load `gateware/second.v` into the SRAM over the SPI port, see "The second design" in [gateware/README.md](gateware/README.md). hantek2xx2-fw needs for it, with its feature `fpga-load`:
+  - `f6` and `b2` in the check of the bitstream, the start values of the block RAM.
+  - A command after the load that writes the registers `0a` and `16`, starts a capture and sends the 6144 bytes.
+
+  Then on a 2C72: the pattern first, then the ADC with both values of bit 0 of register `16`, and the mean code against the offset.
 - Write the acquisition of our own gateware, after "The acquisition in the configuration" in `docs/fpga.md`, which has what Hantek's does.
   As Hantek's, since the firmware relies on it:
   - The registers, the states and the bits of the status, the ring and its order of bytes, and what registers 01 and 03 say.

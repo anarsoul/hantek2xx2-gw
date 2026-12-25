@@ -10,10 +10,10 @@ use crate::sim::{STEP_NS, Sim};
 use crate::trial::{Faults, Part, addresses, paused, port_stays, run_parts, same};
 
 /// Select, clock and data of each input stage.
-const STAGES: [[&str; 3]; 2] = [["PL4A", "PL4B", "PL3D"], ["PR5C", "PR5B", "PR5D"]];
+pub(crate) const STAGES: [[&str; 3]; 2] = [["PL4A", "PL4B", "PL3D"], ["PR5C", "PR5B", "PR5D"]];
 /// What the input stages are to get: DC and GND, no coil of the relay.
 const SAFE: u8 = 0xf0;
-const OFFSETS: [&str; 2] = ["PL3A", "PL2D"];
+pub(crate) const OFFSETS: [&str; 2] = ["PL3A", "PL2D"];
 /// The clocks of the ADC, the two switches of a channel on both halves, and the sync of the generator.
 const LOW: [&str; 5] = ["PR5A", "PT9B", "PL3B", "PT9A", "PR8C"];
 const VERSION: [u8; 8] = [0x47, 0x57, 0x01, 0, 0, 0, 0xf1, 0];
@@ -73,7 +73,7 @@ fn frames(seen: &[(u64, Vec<u8>)]) -> Result<Vec<(u64, u8)>, String> {
 }
 
 /// The writes of the firmware that would do something with Hantek's design, the coils among them.
-fn writes(sim: &mut Sim) {
+pub(crate) fn writes(sim: &mut Sim) {
     for register in 0..32 {
         sim.write(register, 0xffff_ffff, 4);
     }
@@ -86,7 +86,7 @@ fn writes(sim: &mut Sim) {
 }
 
 /// An input stage from the first clock on, with writes to its register in the middle.
-fn stage(d: &Design, pads: &[&str; 3]) -> Result<Faults, String> {
+pub(crate) fn stage(d: &Design, pads: &[&str; 3]) -> Result<Faults, String> {
     let mut sim = Sim::new(d)?;
     sim.set("PB4C", 1);
     let begin = sim.step_no;
@@ -130,18 +130,18 @@ fn offsets(sim: &mut Sim) -> Faults {
 }
 
 /// The pads that stay low, whatever is written.
-fn quiet(d: &Design) -> Result<Faults, String> {
+pub(crate) fn quiet(d: &Design, low: &[&str]) -> Result<Faults, String> {
     let mut sim = Sim::new(d)?;
     sim.set("PB4C", 1);
-    let seen = sim.frame(&LOW, |sim| {
+    let seen = sim.frame(low, |sim| {
         sim.step(PERIOD);
         writes(sim);
         sim.step(PERIOD);
     });
     let moved = |n: usize| seen.iter().any(|(_, pads)| pads[n] != 0);
-    Ok((0..LOW.len())
+    Ok((0..low.len())
         .filter(|&n| moved(n))
-        .map(|n| format!("{}: not low all the time", LOW[n]))
+        .map(|n| format!("{}: not low all the time", low[n]))
         .collect())
 }
 
@@ -171,16 +171,16 @@ fn version(sim: &mut Sim) -> Faults {
     faults
 }
 
-/// The pads that the design drives: those above and no others.
-fn driven(sim: &Sim) -> Result<(), String> {
+/// Whether the design drives the input stages, the offsets and the pads `more`, and no others.
+pub(crate) fn driven(sim: &Sim, more: &[&str], source: &str) -> Result<(), String> {
     let mut want: Vec<&str> = STAGES.into_iter().flatten().collect();
     want.extend(OFFSETS);
-    want.extend(LOW);
+    want.extend(more);
     want.sort_unstable();
     let got = sim.outputs();
     if got != want {
         return Err(format!(
-            "it drives {} and not {}: not gateware/first.v",
+            "it drives {} and not {}: not {source}",
             got.join(" "),
             want.join(" ")
         ));
@@ -190,7 +190,7 @@ fn driven(sim: &Sim) -> Result<(), String> {
 
 /// Runs all parts and prints what is wrong.
 pub fn check(d: &Design) -> Result<(), String> {
-    driven(&start(d)?)?;
+    driven(&start(d)?, &LOW, "gateware/first.v")?;
     let mut parts: Vec<(String, Part)> = vec![
         (
             "registers".to_string(),
@@ -205,7 +205,10 @@ pub fn check(d: &Design) -> Result<(), String> {
             Box::new(|d| Ok(offsets(&mut start(d)?))),
         ),
         ("configuration port".to_string(), Box::new(port_stays)),
-        ("pads that stay low".to_string(), Box::new(quiet)),
+        (
+            "pads that stay low".to_string(),
+            Box::new(|d| quiet(d, &LOW)),
+        ),
     ];
     for (n, pads) in STAGES.iter().enumerate() {
         parts.push((

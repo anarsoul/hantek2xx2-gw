@@ -1,9 +1,9 @@
 // The processor's side of a gateware: the EFB with its SPI slave and the framing of Hantek's
-// registers. Used by trial.v and first.v.
+// registers. Used by trial.v, first.v and second.v.
 //
 // The Wishbone addresses are constants, those of the SPI slave, 54 to 5d: the registers 70 to 75 of
 // the EFB are its port to the flash, and nothing that comes over the SPI may choose an address.
-// `xo2 trial` and `xo2 first` check which ones the design uses.
+// `xo2 trial`, `xo2 first` and `xo2 second` check which ones the design uses.
 (* blackbox *)
 module EFB(input WBCLKI, WBRSTI, WBCYCI, WBSTBI, WBWEI,
   input WBADRI0, WBADRI1, WBADRI2, WBADRI3, WBADRI4, WBADRI5, WBADRI6, WBADRI7,
@@ -13,7 +13,8 @@ module EFB(input WBCLKI, WBRSTI, WBCYCI, WBSTBI, WBWEI,
 endmodule
 
 // The framing:
-//   write: a8, register, 1 to 4 bytes; read: a0, register, a byte that is ignored, then the bytes.
+//   write: a8, register, 1 to 4 bytes; read: a0, register, a byte that is ignored, then the bytes;
+//   read samples: a4, 01, address low, address high, 4 bytes that are ignored, then the samples.
 // The EFB takes SPITXDR as a byte starts, but for the high bit, which is out since the byte before,
 // and sets TRDY then. So SPITXDR is written only while TRDY is set, in byte k for byte k + 1, and is
 // full from then to the start of that byte: with a write in the pause between two bytes a 2C72 got
@@ -27,8 +28,11 @@ module spi_registers(input clk, input cs,
   output reg known,                // a register below 20
   output reg [6:0] at,             // the register and the place of the byte in it
   output reg put,                  // rx is a byte written to `at`
+  output reg fetch,                // the frame reads samples
+  output taken,                    // a clock for each byte: n is one more than its number, rx is the byte,
+                                   // and `answer` is taken for the byte two after it
   input [7:0] answer);             // the byte to send, two clocks after n and register changed
-  initial begin n = 0; rx = 0; register = 0; known = 0; at = 0; put = 0; end
+  initial begin n = 0; rx = 0; register = 0; known = 0; at = 0; put = 0; fetch = 0; end
 
   // The Wishbone master of the EFB.
   reg cyc = 0, we = 0; reg [7:0] adr = 0, dout = 0; wire [7:0] din; wire ack;
@@ -50,12 +54,13 @@ module spi_registers(input clk, input cs,
   reg [2:0] state = INIT; reg gap = 0;
   reg writes = 0, reads = 0;       // the command of the frame
   reg [7:0] reply = 0;
+  assign taken = state == LOOK;
   wire [1:0] place = n[1:0] - 2'd2;
   always @(posedge clk) begin
     gap <= 0; put <= 0;
     case (state)
       TAKE: begin                  // n: the number of this byte
-        if (n == 0) begin writes <= rx == 8'ha8; reads <= rx == 8'ha0; end
+        if (n == 0) begin writes <= rx == 8'ha8; reads <= rx == 8'ha0; fetch <= rx == 8'ha4; end
         if (n == 1) begin register <= rx; known <= rx[7:5] == 0; end
         at <= {register[4:0], place};
         put <= writes && known && n >= 2 && n < 6;
@@ -78,7 +83,7 @@ module spi_registers(input clk, input cs,
             INIT: begin adr <= 8'h55; dout <= 8'h80; end
             POLL: adr <= 8'h5a;
             RX:   adr <= 8'h5b;
-            default: begin adr <= 8'h59; dout <= reads && n >= 2 ? reply : 8'hff; end
+            default: begin adr <= 8'h59; dout <= (reads || fetch) && n >= 2 ? reply : 8'hff; end
           endcase
         end
       end else if (ack) begin
@@ -90,6 +95,6 @@ module spi_registers(input clk, input cs,
         endcase
       end
     endcase
-    if (begins) begin n <= 0; writes <= 0; reads <= 0; end
+    if (begins) begin n <= 0; writes <= 0; reads <= 0; fetch <= 0; end
   end
 endmodule

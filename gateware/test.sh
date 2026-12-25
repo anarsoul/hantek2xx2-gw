@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds gateware/trial.v and gateware/first.v, once for each seed of
+# Builds trial.v, first.v and second.v of gateware/, once for each seed of
 # nextpnr, and checks each: that every clock passes, and in xo2/ that it
 # does what it should. Ends with 1 if one of them is wrong. Everything is
 # made in target/gateware.
@@ -10,7 +10,7 @@
 # is given. The programs are yosys and ecppack, and nextpnr-himbaechel with
 # gateware/nextpnr-efb.patch: NEXTPNR names it if it is not in the PATH,
 # and CHIPDB its file chipdb-LCMXO2-1200.bin if it does not find that.
-# DESIGNS names the designs, "trial first" if it is not set, and JOBS how
+# DESIGNS names the designs, "trial first second" if it is not set, and JOBS how
 # many builds run at a time, 4 if it is not set.
 set -eu
 
@@ -20,7 +20,7 @@ shift
 [ $# -ge 1 ] || set -- 1
 here=$(cd "$(dirname "$0")" && pwd)
 out=$here/../target/gateware
-designs=${DESIGNS:-trial first}
+designs=${DESIGNS:-trial first second}
 mkdir -p "$out"
 
 (cd "$here/../xo2" && cargo build --release --locked --quiet --target-dir "$out/xo2")

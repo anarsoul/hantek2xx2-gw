@@ -1,6 +1,6 @@
 //! `xo2 trace`, `xo2 sim`, `xo2 cdc` and `xo2 select`: what the pads of a decoded configuration are routed
 //! to and what they do, and what crosses between its clocks. `xo2 run` runs any configuration and
-//! `xo2 capture` takes a capture with a signal on the pads of the ADC, and `xo2 trial` and `xo2 first` check those of `gateware/trial.v` and `gateware/first.v`.
+//! `xo2 capture` takes a capture with a signal on the pads of the ADC, and `xo2 trial`, `xo2 first` and `xo2 second` check those of `gateware/trial.v`, `gateware/first.v` and `gateware/second.v`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -11,6 +11,7 @@ use xo2::design::Design;
 use xo2::first;
 use xo2::pins;
 use xo2::run;
+use xo2::second;
 use xo2::sim::Sim;
 use xo2::trial;
 
@@ -23,6 +24,7 @@ Usage: xo2 trace CONFIG --db DB
        xo2 run CONFIG --db DB STEP...
        xo2 trial CONFIG --db DB
        xo2 first CONFIG --db DB
+       xo2 second CONFIG --db DB
 
 Follows and runs a decoded configuration of the MachXO2-1200 of the scope.
 
@@ -46,6 +48,9 @@ Follows and runs a decoded configuration of the MachXO2-1200 of the scope.
                 registers, its generator, its pulse train and its block RAM.
   first         Check the configuration made of gateware/first.v: what it sends
                 to the input stages, the pads it holds, and its version.
+  second        Check the configuration made of gateware/second.v: its captures
+                of channel 1 and of the pattern, the clock of the ADC, the
+                offsets, and what the first has too.
 
   STEP          a003a0+4   Send these bytes, then read 4 more. Prints what came
                            back with the bytes sent, then the bytes read.
@@ -130,6 +135,7 @@ fn run() -> Result<(), String> {
         "run" => run::run(&design, &steps)?,
         "trial" => trial::check(&design)?,
         "first" => first::check(&design)?,
+        "second" => second::check(&design)?,
         _ => return Err(format!("{command} is not a command of xo2\n\n{USAGE}")),
     }
     Ok(())

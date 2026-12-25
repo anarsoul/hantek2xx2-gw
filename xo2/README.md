@@ -41,13 +41,15 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
   the wait of an auto sweep would take many minutes to run.
   `c807=` sets the divider of CLKOS (`Sim::divide_clkos`), and the clocks of the signal are those of CLKOS.
 - `trial.rs`: `check`, whether the configuration made of `gateware/trial.v` does what it should.
-  `port_stays` tells whether a design keeps the configuration port on, `SLAVE_SPI_PORT` `ENABLE`: `first.rs` asks it too.
+  `port_stays` tells whether a design keeps the configuration port on, `SLAVE_SPI_PORT` `ENABLE`: `first.rs` and `second.rs` ask it too.
   Its parts run on threads, each with a `Sim` of its own; `gateware/test.sh` builds the designs and calls both checks.
 - `first.rs`: `check`, whether the configuration made of `gateware/first.v` does what it should:
   the frames to the input stages from the first clock on, the offsets, the pads that stay low, the version, and that it drives no other pad.
   Its parts run as those of `trial.rs`, by `trial::run_parts`.
   Both check with `trial::addresses` that the design uses no register of the EFB but those of the SPI slave.
-- `main.rs`: the command line, `xo2 trace`, `xo2 sim`, `xo2 cdc`, `xo2 select`, `xo2 capture`, `xo2 run`, `xo2 trial` and `xo2 first`.
+- `second.rs`: `check`, whether the configuration made of `gateware/second.v` does what it should:
+  the captures of a ramp that the ADC gives by the clock on its pad, those of the pattern, the clock of the ADC, the offsets, and with `first.rs` the input stages and the pads that stay low.
+- `main.rs`: the command line, `xo2 trace`, `xo2 sim`, `xo2 cdc`, `xo2 select`, `xo2 capture`, `xo2 run`, `xo2 trial`, `xo2 first` and `xo2 second`.
 
 The first version was in Python (`tools/xo2trace.py`, `tools/xo2sim.py`).
 For the configuration of the 2C72 this one prints the same as those, in 1.8 s where they took 299 s.
