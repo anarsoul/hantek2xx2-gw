@@ -688,7 +688,7 @@ fn wave(random: &mut Random, level: u8) -> Vec<u8> {
             0 => (at + random.next(9) as i64 - 4).clamp(middle - reach, middle + reach),
             1 => middle - reach + random.next(2 * reach as u64 + 1) as i64,
             _ => {
-                let side = if out.len() / half % 2 == 0 {
+                let side = if (out.len() / half).is_multiple_of(2) {
                     -reach
                 } else {
                     reach
@@ -934,7 +934,7 @@ fn whole_ring(sim: &mut Sim) -> Faults {
 fn untriggered(sim: &mut Sim) -> Faults {
     let mut faults = Faults::new();
     // Channel 1 goes up and down, and channel 2 stands still.
-    let square = |n: usize| if n / 50 % 2 == 0 { 100 } else { 160 };
+    let square = |n: usize| if (n / 50).is_multiple_of(2) { 100 } else { 160 };
     let codes = [(0..TURN).map(square).collect(), vec![90; TURN]];
     SHOT.set(sim);
     give(sim, &codes);
