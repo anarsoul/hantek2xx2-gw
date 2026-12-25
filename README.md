@@ -12,6 +12,7 @@ No program here writes to a device.
 - [xo2/](xo2/README.md): a program that reads a decoded configuration of the FPGA, follows its routing and runs its logic on the computer.
 - `tools/xo2unpack.py`: decodes a bitstream into the `.config` text of prjtrellis, which `xo2/` reads:
   `tools/xo2unpack.py fpga-config.bin --db prjtrellis-db > fpga.config`.
+- `tools/adcdelay.py`: prints the delays to the ADC and from it in a build of `gateware/third.v`; `gateware/test.sh` runs it.
 
 Both need the [database of prjtrellis](https://github.com/YosysHQ/prjtrellis-db).
 Hantek's configuration is not in this repository.

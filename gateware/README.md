@@ -207,8 +207,8 @@ Seen on the same 2C72 (2026-12-24) with the design of the commit `5126341`, load
 It has the clock of the capture, the input stages, the offsets, the test signal, and the capture with its trigger.
 It has no generator with a table, and not the largest and smallest codes, register `0c`.
 All below is from `xo2/`, with six values of `--seed`; it was not loaded into a scope.
-The clock of the capture, which has to pass at 125 MHz, reaches 135 to 152 MHz, that of the offsets and the test signal, 250 MHz, 256 to 321 MHz, and that of the registers, 62.5 MHz, 93 to 102 MHz.
-It has 875 of the 1280 flip-flops, 1045 of the 1280 LUTs and 6 of the 7 block RAMs.
+The clock of the capture, which has to pass at 125 MHz, reaches 130 to 148 MHz, that of the offsets and the test signal, 250 MHz, 258 to 295 MHz, and that of the registers, 62.5 MHz, 86 to 97 MHz.
+It has 875 of the 1280 flip-flops, 1040 of the 1280 LUTs and 6 of the 7 block RAMs.
 The placer of nextpnr is told to look more at the delays, `--placer-heap-timingweight 25 --placer-heap-critexp 3`:
 before the test signal was added, the slowest of eight seeds had 134 MHz with that and 125 MHz without it.
 
@@ -226,6 +226,7 @@ before the test signal was added, the slowest of eight seeds had 134 MHz with th
   They are Hantek's, except `16`, below, and `13`: written, it is the wait of an auto sweep for its trigger, in periods of 1.05 ms;
   read, it is the address of the sample of the trigger in bytes, which has the bit that register `01` lacks with one channel.
 - **The clocks of the ADC**, `PR5A` and `PT9B`, are half a period apart, and each runs only if register `0e` asks for its half. nextpnr has no way from a global net to a pad, so each goes through a LUT.
+  The places of these two LUTs are given in `third.v`, see "The delays to the ADC" below.
   The switches that put a channel on both halves, `PL3B` and `PT9A`, are bits 4 and 5 of register `0e`; with both bits neither is on.
 - **A start** is taken in every state, and begins the divider of the samples anew.
   From the write of register `17` on the status is not that of the capture before: `04`, or `00` for a roll, until the capture has heard it.
@@ -271,8 +272,22 @@ before the test signal was added, the slowest of eight seeds had 134 MHz with th
 - That the wait of an auto sweep is over, a level through a synchronizer.
 - The samples, through the block RAM.
 
+**The delays to the ADC** are not in the clocks that nextpnr checks: `test.sh` prints them for each seed, with `tools/adcdelay.py`.
+All of them are nextpnr's estimates.
+
+- With the interleaved sampling the two halves are to sample 4 ns apart, so what one clock takes longer to its pad than the other is an error of the time.
+  With the LUTs of the clocks where nextpnr put them, that was 0.05 to 2.3 ns with 40 seeds.
+  With places beside the pads, chosen for it, it is 0.01 ns with 23 of 30 seeds, and up to 1 ns with the others, where the router goes another way.
+  The halves of a 2C72 with Hantek's design were within 0.012 rad of each other ("7" in `docs/quirks.md`), which is 0.26 ns if it was so at 7.3 MHz, the highest frequency there.
+- The 8 bits of a half come to their flip-flops 0.6 to 2.1 ns apart.
+  In the bitstream of the second design that took the right codes on a device at both edges of the clock it is 0.6 ns.
+  How much room there is was not measured: a fast signal and register `16` are to tell.
+
+**The seed for a scope is 10**: 146, 319 and 90 MHz, 0.01 ns between the clocks of the ADC, and the bits 1.23 and 0.79 ns apart.
+Of 30 seeds 27 pass; this one was chosen for its clocks and for the delays to the ADC together.
+
 What stands still for long needs no flip-flops on its way: the logic between the bytes of a register and the capture has 40 ns or more, and nextpnr gives its delay as "Max delay".
-Look at that number after a change: it is 9 to 11 ns.
+Look at that number after a change: it is 8 to 10 ns.
 
 The offsets and the frequency of the test signal go to the clock of 250 MHz in the same way as a register to the capture, some 40 ns after the write.
 

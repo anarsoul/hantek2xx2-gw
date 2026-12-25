@@ -32,7 +32,8 @@ build() {
     shift 2
     # The placer looks more at the delays than it does by itself: of eight seeds the slowest had 134 MHz with
     # this and 125 MHz without it. The other designs have been loaded into a scope as they are.
-    [ "$design" != third ] || set -- "$@" --placer-heap-timingweight 25 --placer-heap-critexp 3
+    # The delays of every wire are for those to the ADC, which nextpnr does not check.
+    [ "$design" != third ] || set -- "$@" --placer-heap-timingweight 25 --placer-heap-critexp 3 --sdf "$name.sdf"
     # The speed grade of the FPGA, and no --timing-allow-fail: see AGENTS.md.
     if ! "${NEXTPNR:-nextpnr-himbaechel}" --device LCMXO2-1200HC-4TG100C \
         ${CHIPDB:+--chipdb "$CHIPDB"} "$@" --seed "$seed" --json "$out/$design.json" \
@@ -45,6 +46,7 @@ build() {
         /Max frequency for clock/ { clocks = clocks $0 "\n" }
         END { printf "%s", clocks }' "$name.log"
     grep 'Max delay posedge.*-> posedge' "$name.log" || true
+    [ "$design" != third ] || python3 "$here/../tools/adcdelay.py" "$name.sdf" || return 1
     ecppack --db "$db" --compress "$name.routed" "$name.bit" || return 1
     if ! python3 "$here/../tools/xo2unpack.py" "$name.bit" --db "$db" \
         > "$name.config" 2> "$name.unpack"; then

@@ -50,9 +50,14 @@ module top(input clk25, input cs, input [7:0] adc1, input [7:0] adc2,
 
   // The clocks of the ADC, half a period apart as Hantek's, each low while its half is not used. A LUT
   // each: nextpnr has no way from a global net to a pad, and does not know the registers of the pads.
+  // The places of the two beside their pads are given, with the same delay from the clock to the pad, 2.1 ns:
+  // where nextpnr put them itself they were up to 2.3 ns apart, which the interleaved sampling would show.
   wire on1, on2;
   reg turned1 = 0, turned2 = 0;    // bits 0 and 2 of register 16
-  assign adc1_clk = (sampling ^ turned1) && on1, adc2_clk = !(sampling ^ turned2) && on2;
+  (* BEL = "X20Y5/SLICEB.K1" *) LUT4 #(.INIT(16'h6060))  // (A ^ B) && C
+    clock1(.A(sampling), .B(turned1), .C(on1), .D(1'b0), .Z(adc1_clk));
+  (* BEL = "X8Y2/SLICEC.K1" *) LUT4 #(.INIT(16'h9090))   // !(A ^ B) && C
+    clock2(.A(sampling), .B(turned2), .C(on2), .D(1'b0), .Z(adc2_clk));
 
   // A register that is written: its bytes come into `word`, one after another, and with the last one
   // `sent` changes, a clock after both stand still. The same `word` is for all of them.
