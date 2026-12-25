@@ -55,20 +55,23 @@ Follows and runs a decoded configuration of the MachXO2-1200 of the scope.
                 pause=1us  Pause after each byte of the transfers that follow.
 
   SETTING       ch1=16*900,200  The signal of a channel (ch1, ch2), in codes of the
-                           ADC, each for a count of clocks of 8 ns from the
-                           start on; the last one stays. 16..200*50 is a ramp
-                           and 128~3*400 a code with noise of up to 3. 128 at
-                           first.
+                           ADC, each for a count of clocks of the capture from
+                           the start on; the last one stays. 16..200*50 is a
+                           ramp and 128~3*400 a code with noise of up to 3. 128
+                           at first.
+                c807=31    The divider of the clock of the capture less one, in
+                           hexadecimal: the clock is 500 MHz / (0x31 + 1). At
+                           first 3, a clock of 8 ns.
                 02=05      The value of a register, in hexadecimal: 02, 03, 06,
                            08, 0e, 0f or 17. At first 02=01 03=8a8076 06=40
-                           08=40 0e=0e 0f=0 17=0: both channels at 125 MS/s, a
-                           normal sweep, channel 1 rising, 64 samples before the
-                           trigger and 64 after it.
+                           08=40 0e=0e 0f=0 17=0: both channels, a sample a
+                           clock, a normal sweep, channel 1 rising, 64 samples
+                           before the trigger and 64 after it.
                 at=900:a81700  Send these bytes at this clock.
                 for=50000  Give up after so many clocks. 12500 at first.
                 tick=100   Put a signal with a period of so many clocks in place
-                           of the 3815 Hz (32768 clocks) that the auto sweep
-                           counts.
+                           of the 3815 Hz (32768 clocks of 8 ns) that the auto
+                           sweep counts.
 
   CONFIG        The output of tools/xo2unpack.py.
   --db DB       The database of prjtrellis (prjtrellis-db, or database/ of

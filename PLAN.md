@@ -7,6 +7,5 @@ In this order.
   The block RAM and the multiplication are what is slow there, and were not tried.
 - Read the trigger, the dividers of the sample rate and the states of the acquisition from Hantek's configuration with `xo2/` ("Not looked at" under "The pins of the FPGA" in `docs/fpga.md`), or decide to do them another way.
   The model of the FPGA in the virtual device, `src/sim/fpga.rs` of hantek2xx2-fw, is to be checked against what is found.
-  Not modelled in `xo2/src/sim.rs`, and needed for it: the divider of the PLL that `c8 07` writes, so the clock of the capture is 125 MHz there whatever the time base ("The clocks of the FPGA" in `docs/fpga.md`).
 - Load `gateware/first.v` into the SRAM over JTAG: "Loading the first design over JTAG" in [gateware/README.md](gateware/README.md).
   Write down what was seen there and in `docs/jtag.md`.

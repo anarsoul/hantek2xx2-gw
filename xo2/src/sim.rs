@@ -37,8 +37,14 @@
 //!   it. The high bit of a byte to send is taken at the end of the byte
 //!   before, the others at its start, as a 2C72 did.
 //! - The PLL: its four outputs as clocks of 250, 125, 62.5 and 250 MHz with
-//!   edges together, and locked, whatever its dividers are set to. Which
-//!   primary clock is which output is followed back from the centre mux.
+//!   edges together, and locked, whatever the configuration sets its
+//!   dividers to. Which primary clock is which output is followed back from
+//!   the centre mux. Of its registers in the EFB only 07 does something, the
+//!   divider of CLKOS less one, which the command `c8 07` writes: CLKOS is
+//!   500 MHz divided by it from its next rising edge on. That this is so,
+//!   and that the PLL takes it at once and stays locked, is guessed. A period
+//!   is a whole number of steps, but its high part may be a step shorter than
+//!   the low one. 0, which is 500 MHz, is not modelled and changes nothing.
 //! - A pad as its data and its output enable, which TSMUX may invert. The
 //!   registers in the pads are not modelled: the three pads that have one
 //!   (PR5A, PT9B, PR9C, the clocks of the ADC and of the DAC, each an ODDR
@@ -77,6 +83,9 @@ const PLL: [Output; 4] = [
     output("JCLKOS2_PLL", "CLKOS2 62.5 MHz", 4),
     output("JCLKOS3_PLL", "CLKOS3 250 MHz", 1),
 ];
+
+/// The place of CLKOS in `PLL`.
+const CLKOS: usize = 0;
 
 /// The output of the PLL, as its place in `PLL`, that each primary clock is, from those that the routing
 /// tells. The others get what is left, the one of the same number first.
@@ -274,7 +283,48 @@ impl Net {
     }
 }
 
-/// Gives, by the number of the step just done, the signals to put a level on: the logic follows in the next step.
+/// The register of the EFB that has the divider of CLKOS, less one.
+const CLKOS_DIVIDER: u8 = 0x07;
+
+/// CLKOS, whose period can change while the design runs. Times are in steps.
+struct Divided {
+    /// The edges to come, and the rising ones so far.
+    rise: u64,
+    fall: u64,
+    count: u64,
+    period: u64,
+}
+
+impl Divided {
+    /// Of a period of `period` steps, with the first rising edge after half of it, as the others start.
+    fn new(period: u64) -> Divided {
+        Divided {
+            rise: period / 2,
+            fall: 0,
+            count: 0,
+            period,
+        }
+    }
+
+    /// The level from this step on, if it changes, with the divider less one as it is set, if it is.
+    fn level(&mut self, step: u64, divider: Option<u8>) -> Option<u8> {
+        if step == self.rise {
+            // 500 MHz less every other: a step is a period of the oscillator of the PLL.
+            if let Some(divider @ 1..) = divider {
+                self.period = u64::from(divider) + 1;
+            }
+            self.fall = step + self.period / 2;
+            self.rise = step + self.period;
+            self.count += 1;
+            Some(1)
+        } else {
+            (step == self.fall).then_some(0)
+        }
+    }
+}
+
+/// Gives, by the number of the rising edge of CLKOS just done, the signals to put a level on: the logic follows
+/// in the next step.
 pub(crate) type Feed = Box<dyn FnMut(u64) -> Vec<(Sig, u8)> + Send>;
 
 /// The pads that are written down at every change of one of them.
@@ -318,7 +368,8 @@ pub struct Sim {
     watch: Option<Watch>,
     /// The signals whose changes are counted: the signal, its level at the last step and the count.
     counted: Vec<(Sig, u8, u32)>,
-    /// What is put on signals after each step.
+    clkos: Divided,
+    /// What is put on signals after each rising edge of CLKOS.
     pub(crate) feed: Option<Feed>,
 }
 
@@ -353,6 +404,7 @@ impl Sim {
             step_no: 0,
             watch: None,
             counted: Vec::new(),
+            clkos: Divided::new(2 * PLL[CLKOS].half),
             feed: None,
         };
         sim.create(Wire::One, 1);
@@ -1084,15 +1136,26 @@ impl Sim {
     pub fn step(&mut self, count: u64) {
         for _ in 0..count {
             self.step_no += 1;
+            let divider = self
+                .efb
+                .used(CLKOS_DIVIDER)
+                .then(|| self.efb.register(CLKOS_DIVIDER));
+            let clkos = self.clkos.level(self.step_no, divider);
             for n in 0..4 {
-                if self.step_no.is_multiple_of(self.clock_of[n].half) {
-                    let clock = self.primary[n];
+                let clock = self.primary[n];
+                if self.clock_of[n].wire == PLL[CLKOS].wire {
+                    if let Some(level) = clkos {
+                        self.net.set(clock, level);
+                    }
+                } else if self.step_no.is_multiple_of(self.clock_of[n].half) {
                     self.net.set(clock, self.net.get(clock) ^ 1);
                 }
             }
             self.propagate();
-            if let Some(feed) = &mut self.feed {
-                for (s, value) in feed(self.step_no) {
+            if clkos == Some(1)
+                && let Some(feed) = &mut self.feed
+            {
+                for (s, value) in feed(self.clkos.count) {
                     self.net.set(s, value);
                 }
             }
@@ -1229,8 +1292,30 @@ impl Sim {
 
     // The processor's side
 
+    /// The rising edges of CLKOS so far.
+    pub(crate) fn clkos(&self) -> u64 {
+        self.clkos.count
+    }
+
+    /// The period of CLKOS in steps.
+    pub(crate) fn clkos_period(&self) -> u64 {
+        self.clkos.period
+    }
+
+    /// Writes the divider of CLKOS less one with `c8 07`, and waits for the clock to have it. Hantek's design
+    /// takes the write 184 ns after the last byte, only while the chip select is still low.
+    pub(crate) fn divide_clkos(&mut self, divider: u8) {
+        self.transfer(&[0xc8, CLKOS_DIVIDER, divider], 0, 200);
+        self.step(2 * 256);
+    }
+
     /// A transfer with the chip select PB4C low: the bytes of `data`, then `read` bytes of ff. Returns what came back.
     pub fn spi(&mut self, data: &[u8], read: usize) -> Vec<u8> {
+        self.transfer(data, read, 64)
+    }
+
+    /// As `spi`, with the chip select low for `after` steps after the last byte.
+    fn transfer(&mut self, data: &[u8], read: usize, after: u64) -> Vec<u8> {
         const SELECT: &str = "PB4C";
         const BYTE_STEPS: u64 = 224;
         let mut back = Vec::new();
@@ -1249,7 +1334,7 @@ impl Sim {
                 self.step(self.pauses[n % self.pauses.len()]);
             }
         }
-        self.step(64);
+        self.step(after);
         self.efb.selected = false;
         self.set(SELECT, 1);
         self.step(64);
@@ -1281,5 +1366,37 @@ mod tests {
         assert_eq!(share([Some(0), Some(2), Some(1), None]), [0, 2, 1, 3]);
         assert_eq!(share([Some(3), None, None, None]), [3, 1, 2, 0]);
         assert_eq!(share([None; 4]), [0, 1, 2, 3]);
+        assert_eq!(PLL[CLKOS].name, "CLKOS 125 MHz");
+    }
+
+    /// The steps of the rising edges of CLKOS, with the divider set at a step.
+    fn rises(steps: u64, set: &[(u64, u8)]) -> Vec<u64> {
+        let (mut clock, mut divider, mut level) = (Divided::new(4), None, 0);
+        let mut out = Vec::new();
+        for step in 1..=steps {
+            divider = set.iter().find(|s| s.0 == step).map(|s| s.1).or(divider);
+            if let Some(new) = clock.level(step, divider) {
+                assert_ne!(new, level, "step {step}");
+                level = new;
+                if new == 1 {
+                    out.push(step);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn divided() {
+        // As configured, and the same with the divider of 125 MHz written.
+        assert_eq!(rises(15, &[]), [2, 6, 10, 14]);
+        assert_eq!(rises(15, &[(5, 3)]), [2, 6, 10, 14]);
+        // 100 MHz and 250 MHz, from the next rising edge on.
+        assert_eq!(rises(22, &[(3, 4)]), [2, 6, 11, 16, 21]);
+        assert_eq!(rises(13, &[(3, 1)]), [2, 6, 8, 10, 12]);
+        // 10 MHz and back.
+        assert_eq!(rises(114, &[(3, 49), (57, 3)]), [2, 6, 56, 106, 110, 114]);
+        // 500 MHz is left out.
+        assert_eq!(rises(11, &[(3, 0)]), [2, 6, 10]);
     }
 }

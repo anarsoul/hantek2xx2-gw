@@ -2,7 +2,7 @@
 //! registers and the samples say of it. For finding out how the trigger, the divider of the sample rate and
 //! the states of the acquisition work: "Registers written" and "The capture" in docs/fpga.md.
 //!
-//! The signal is a list of codes over the clocks of the capture, so that an edge can be put at a clock and
+//! The signal is a list of codes over the clocks of the capture, CLKOS as `c8 07` has it, so that an edge can be put at a clock and
 //! looked for in the samples.
 //!
 //! An auto sweep counts the changes of a signal of 3815 Hz, the top bit of the counter behind the offset
@@ -15,11 +15,11 @@ use crate::sim::{STEP_NS, Sig, Sim};
 
 /// The flip-flop that gives the 3815 Hz in Hantek's design, by its output: the top bit of a counter of 16 bits.
 const TICK: &str = "R4C7_Q0";
-/// The steps of the simulation in a clock of the capture, CLKOS at 125 MHz, and which of them is its rising edge.
-const CLOCK_STEPS: u64 = 4;
-const RISING: u64 = 2;
 /// Bytes of the ring of samples.
 const RING: usize = 6144;
+/// The clocks that a start takes until the status is that of its acquisition, and some more: at a slow clock the
+/// status read next would still be that of the one before.
+const STARTED: u64 = 8;
 /// How many crossings of the level and how many runs of equal samples are printed.
 const CROSSINGS: usize = 8;
 const RUNS: usize = 40;
@@ -98,6 +98,8 @@ impl Piece {
 #[derive(Clone, Debug, PartialEq)]
 struct Setup {
     signals: [Signal; 2],
+    /// The divider of CLKOS less one, for `c8 07`.
+    clock: u8,
     /// The registers in the order they are written: number, bytes, value. Register 17 starts and comes last.
     registers: Vec<(u8, usize, u32)>,
     /// Transfers at a clock after the start.
@@ -120,6 +122,7 @@ impl Setup {
         };
         Setup {
             signals: [still(128), still(128)],
+            clock: 3,
             registers: vec![
                 (0x0e, 1, 0x0e),
                 (0x0f, 4, 0),
@@ -152,6 +155,8 @@ impl Setup {
         match name {
             "ch1" => self.signals[0] = Signal::parse(value)?,
             "ch2" => self.signals[1] = Signal::parse(value)?,
+            // 0 is 500 MHz, which the simulation leaves out.
+            "c807" => self.clock = u8::from_str_radix(value, 16).ok().filter(|&n| n > 0)?,
             "for" => self.longest = count(value)?,
             // Both levels last a clock at least.
             "tick" => self.tick = Some(count(value).filter(|&n| n > 1)?),
@@ -250,12 +255,9 @@ fn feed(sim: &mut Sim, setup: &Setup) -> Result<(), String> {
         None => None,
     };
     let signals = setup.signals.clone();
-    let from = sim.step_no;
-    sim.feed = Some(Box::new(move |step| {
-        if step % CLOCK_STEPS != RISING {
-            return Vec::new();
-        }
-        let clock = (step - from) / CLOCK_STEPS;
+    let from = sim.clkos() + 1;
+    sim.feed = Some(Box::new(move |edge| {
+        let clock = edge - from;
         let codes = [signals[0].at(clock), signals[1].at(clock)];
         let mut out: Vec<(Sig, u8)> = pads
             .iter()
@@ -293,7 +295,7 @@ pub fn run(d: &Design, settings: &[String]) -> Result<(), String> {
         let (channel, bit) = bit(n);
         sim.put(name, setup.signals[channel].at(0) >> bit & 1);
     }
-    sim.spi(&[0xc8, 7, 3], 0);
+    sim.divide_clkos(setup.clock);
     let (start, before) = setup.registers.split_last().expect("register 17 is there");
     for &(register, size, value) in before {
         sim.write(register, value, size);
@@ -302,19 +304,27 @@ pub fn run(d: &Design, settings: &[String]) -> Result<(), String> {
 
     // The clocks count from the end of the write that starts.
     sim.write(start.0, start.2, start.1);
-    let from = sim.step_no;
+    let (from, began) = (sim.clkos(), sim.step_no);
     feed(&mut sim, &setup)?;
+    sim.step(STARTED * sim.clkos_period());
     println!(
-        "Clocks are of 8 ns, from the end of the write of register 17. A status is read in 2 us."
+        "Clocks are of {} ns, from the end of the write of register 17. A status is read in 2 us.",
+        sim.clkos_period() * STEP_NS
     );
-    let clock = |sim: &Sim| (sim.step_no - from) / CLOCK_STEPS;
+    let clock = |sim: &Sim| sim.clkos() - from;
     let mut later = setup.later.iter().peekable();
     let mut last = None;
     loop {
         while let Some((_, bytes)) = later.next_if(|(at, _)| *at <= clock(&sim)) {
             let hex: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
             println!("  clock {:6}: sends {}", clock(&sim), hex.join(" "));
-            sim.spi(bytes, 0);
+            match bytes[..] {
+                [0xc8, 7, divider] => sim.divide_clkos(divider),
+                _ => {
+                    sim.spi(bytes, 0);
+                    sim.step(STARTED * sim.clkos_period());
+                }
+            }
         }
         let status = sim.read(0, 1)[0];
         if last != Some(status) {
@@ -335,7 +345,7 @@ pub fn run(d: &Design, settings: &[String]) -> Result<(), String> {
             println!(
                 "Not complete after {} clocks, {} us.",
                 clock(&sim),
-                clock(&sim) * CLOCK_STEPS * STEP_NS / 1000
+                (sim.step_no - began) * STEP_NS / 1000
             );
             break;
         }
@@ -440,13 +450,14 @@ mod tests {
         assert_eq!(s.register(0x06), 1536);
         assert_eq!(s.later[0], (5, vec![0xa8, 0x02, 0x00]));
         assert_eq!(s.tick, Some(20));
+        assert_eq!(setup(&["c807=31"]).unwrap().clock, 49);
         // The start stays the last one that is written.
         assert_eq!(
             setup(&["17=01"]).unwrap().registers.last(),
             Some(&(0x17, 1, 1))
         );
         for wrong in [
-            "", "02", "02=100", "07=1", "at=5", "at=5:", "tick=1", "for=0", "ch3=1",
+            "", "02", "02=100", "07=1", "at=5", "at=5:", "tick=1", "for=0", "c807=0", "ch3=1",
         ] {
             assert!(setup(&[wrong]).is_err(), "{wrong}");
         }
