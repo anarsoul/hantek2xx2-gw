@@ -4,7 +4,7 @@
 use crate::design::{Design, Wire};
 use crate::sim::{Sim, level};
 
-/// The pads of the ADC, bit 0 to 7 of each half.
+/// The pads of the ADC: bit 0 to 7 of the half of channel 1, then bit 7 to 0 of that of channel 2.
 pub(crate) const ADC: [&str; 16] = [
     "PR2A", "PR2B", "PR3A", "PR3B", "PR4A", "PR4B", "PR4C", "PR4D", "PT10A", "PT10B", "PT12A",
     "PT12B", "PT12C", "PT12D", "PT15A", "PT15B",

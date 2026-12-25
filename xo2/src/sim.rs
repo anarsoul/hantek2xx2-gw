@@ -274,6 +274,9 @@ impl Net {
     }
 }
 
+/// Gives, by the number of the step just done, the signals to put a level on: the logic follows in the next step.
+pub(crate) type Feed = Box<dyn FnMut(u64) -> Vec<(Sig, u8)> + Send>;
+
 /// The pads that are written down at every change of one of them.
 struct Watch {
     pads: Vec<Out>,
@@ -315,6 +318,8 @@ pub struct Sim {
     watch: Option<Watch>,
     /// The signals whose changes are counted: the signal, its level at the last step and the count.
     counted: Vec<(Sig, u8, u32)>,
+    /// What is put on signals after each step.
+    pub(crate) feed: Option<Feed>,
 }
 
 impl Sim {
@@ -348,6 +353,7 @@ impl Sim {
             step_no: 0,
             watch: None,
             counted: Vec::new(),
+            feed: None,
         };
         sim.create(Wire::One, 1);
         sim.build(d)?;
@@ -1085,7 +1091,36 @@ impl Sim {
                 }
             }
             self.propagate();
+            if let Some(feed) = &mut self.feed {
+                for (s, value) in feed(self.step_no) {
+                    self.net.set(s, value);
+                }
+            }
         }
+    }
+
+    /// Takes away the flip-flop with the output `name`, as `R9C10_Q1`, so that only a `Feed` or `force` drives
+    /// its signal. Returns the signal, or nothing if there is no such flip-flop.
+    pub(crate) fn hold(&mut self, name: &str) -> Option<Sig> {
+        for (_, actions) in &mut self.edges {
+            let found = actions
+                .iter()
+                .enumerate()
+                .find_map(|(n, action)| match action {
+                    Action::Ff { q, .. }
+                        if self.names[*q as usize].to_string().replace("_SLICE", "") == name =>
+                    {
+                        Some((n, *q))
+                    }
+                    _ => None,
+                });
+            if let Some((n, q)) = found {
+                actions.remove(n);
+                self.resets.retain(|(_, s, _)| *s != q);
+                return Some(q);
+            }
+        }
+        None
     }
 
     /// A copy of the input pad `pad` that the flip-flops with the outputs `late` get in place of it, as reset and
@@ -1134,7 +1169,7 @@ impl Sim {
         self.net.set(s, value);
     }
 
-    fn input_pad(&self, pad: &str) -> Sig {
+    pub(crate) fn input_pad(&self, pad: &str) -> Sig {
         *self
             .pads
             .get(pad)

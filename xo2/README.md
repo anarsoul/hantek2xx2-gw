@@ -33,6 +33,12 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
   `divider` shows which register of the EFB the command `c8` writes.
   It knows no delays.
 - `run.rs`: `run`, the steps of the command line (transfers, levels of pads, waits) with any configuration that has the chip select on `PB4C`.
+- `capture.rs`: `capture`, one capture of Hantek's design with a signal on the pads of the ADC, given as codes over the clocks.
+  It prints the status as it changes, registers 01, 03 and 0c, the samples, and at which of them the signal passes the level.
+  `Sim::feed` puts the signal on the pads after every clock of the capture, also during a transfer.
+  With `tick=` a faster signal takes the place of the 3815 Hz that the auto sweep counts (`Sim::hold`):
+  the wait of an auto sweep would take many minutes to run.
+  CLKOS is 125 MHz here whatever `c8 07` is.
 - `trial.rs`: `check`, whether the configuration made of `gateware/trial.v` does what it should.
   `port_stays` tells whether a design keeps the configuration port on, `SLAVE_SPI_PORT` `ENABLE`: `first.rs` asks it too.
   Its parts run on threads, each with a `Sim` of its own; `gateware/test.sh` builds the designs and calls both checks.
@@ -40,7 +46,7 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
   the frames to the input stages from the first clock on, the offsets, the pads that stay low, the version, and that it drives no other pad.
   Its parts run as those of `trial.rs`, by `trial::run_parts`.
   Both check with `trial::addresses` that the design uses no register of the EFB but those of the SPI slave.
-- `main.rs`: the command line, `xo2 trace`, `xo2 sim`, `xo2 cdc`, `xo2 select`, `xo2 run`, `xo2 trial` and `xo2 first`.
+- `main.rs`: the command line, `xo2 trace`, `xo2 sim`, `xo2 cdc`, `xo2 select`, `xo2 capture`, `xo2 run`, `xo2 trial` and `xo2 first`.
 
 The first version was in Python (`tools/xo2trace.py`, `tools/xo2sim.py`).
 For the configuration of the 2C72 this one prints the same as those, in 1.8 s where they took 299 s.

@@ -1,10 +1,11 @@
 //! `xo2 trace`, `xo2 sim`, `xo2 cdc` and `xo2 select`: what the pads of a decoded configuration are routed
 //! to and what they do, and what crosses between its clocks. `xo2 run` runs any configuration and
-//! `xo2 trial` and `xo2 first` check those of `gateware/trial.v` and `gateware/first.v`.
+//! `xo2 capture` takes a capture with a signal on the pads of the ADC, and `xo2 trial` and `xo2 first` check those of `gateware/trial.v` and `gateware/first.v`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use xo2::capture;
 use xo2::cdc::{self, Cdc};
 use xo2::design::Design;
 use xo2::first;
@@ -18,6 +19,7 @@ Usage: xo2 trace CONFIG --db DB
        xo2 sim CONFIG --db DB [--no-capture]
        xo2 cdc CONFIG --db DB [--all | --about NAME[,NAME...]]
        xo2 select CONFIG --db DB
+       xo2 capture CONFIG --db DB [SETTING...]
        xo2 run CONFIG --db DB STEP...
        xo2 trial CONFIG --db DB
        xo2 first CONFIG --db DB
@@ -35,6 +37,9 @@ Follows and runs a decoded configuration of the MachXO2-1200 of the scope.
                 signals, and whether a synchronizer takes them.
   select        Run a read and a write with the chip select a clock late at
                 each flip-flop that it goes to, and print which ones matter.
+  capture       Take a capture of Hantek's design with a signal on the pads of
+                the ADC, and print the status as it changes, the registers
+                01, 03 and 0c, the samples and where they pass the level.
   run           Run any configuration that has the chip select on PB4C, with
                 the steps given, and print what comes back.
   trial         Check the configuration made of gateware/trial.v: its
@@ -48,6 +53,22 @@ Follows and runs a decoded configuration of the MachXO2-1200 of the scope.
                 PL3A,PL3B? Print the levels of output pads: 0, 1 or z.
                 wait=10us  Wait, in ns, us or ms, up to 10ms.
                 pause=1us  Pause after each byte of the transfers that follow.
+
+  SETTING       ch1=16*900,200  The signal of a channel (ch1, ch2), in codes of the
+                           ADC, each for a count of clocks of 8 ns from the
+                           start on; the last one stays. 16..200*50 is a ramp
+                           and 128~3*400 a code with noise of up to 3. 128 at
+                           first.
+                02=05      The value of a register, in hexadecimal: 02, 03, 06,
+                           08, 0e, 0f or 17. At first 02=01 03=8a8076 06=40
+                           08=40 0e=0e 0f=0 17=0: both channels at 125 MS/s, a
+                           normal sweep, channel 1 rising, 64 samples before the
+                           trigger and 64 after it.
+                at=900:a81700  Send these bytes at this clock.
+                for=50000  Give up after so many clocks. 12500 at first.
+                tick=100   Put a signal with a period of so many clocks in place
+                           of the 3815 Hz (32768 clocks) that the auto sweep
+                           counts.
 
   CONFIG        The output of tools/xo2unpack.py.
   --db DB       The database of prjtrellis (prjtrellis-db, or database/ of
@@ -77,7 +98,7 @@ fn run() -> Result<(), String> {
             }
             _ if command.is_none() => command = Some(arg),
             _ if config.is_none() => config = Some(PathBuf::from(arg)),
-            _ if command.as_deref() == Some("run") => steps.push(arg),
+            _ if matches!(command.as_deref(), Some("run" | "capture")) => steps.push(arg),
             _ => return Err(format!("{arg}: one configuration only\n\n{USAGE}")),
         }
     }
@@ -102,6 +123,7 @@ fn run() -> Result<(), String> {
             }
         }
         "select" => cdc::select(&design)?,
+        "capture" => capture::run(&design, &steps)?,
         "run" => run::run(&design, &steps)?,
         "trial" => trial::check(&design)?,
         "first" => first::check(&design)?,
