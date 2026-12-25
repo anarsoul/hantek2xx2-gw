@@ -1,6 +1,6 @@
 //! `xo2 capture`: one capture of Hantek's design with a signal on the pads of the ADC, and what the
 //! registers and the samples say of it. For finding out how the trigger, the divider of the sample rate and
-//! the states of the acquisition work: "Registers written" and "The capture" in docs/fpga.md.
+//! the states of the acquisition work: "The acquisition in the configuration" in docs/fpga.md.
 //!
 //! The signal is a list of codes over the clocks of the capture, CLKOS as `c8 07` has it, so that an edge can be put at a clock and
 //! looked for in the samples.
