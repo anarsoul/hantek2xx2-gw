@@ -203,10 +203,10 @@ Seen on the same 2C72 (2026-12-24) with the design of the commit `5126341`, load
 
 ## The third design
 
-`third.v` is to become the acquisition that the firmware works with in place of Hantek's design.
+`third.v` is an acquisition that the firmware works with in place of Hantek's design.
 It has the clock of the capture, the input stages, the offsets, the test signal, and the capture with its trigger.
 It has no generator with a table, and not the largest and smallest codes, register `0c`.
-All below is from `xo2/`, with six values of `--seed`; it was not loaded into a scope.
+What is below is from `xo2/`, with six values of `--seed`, but for "On a scope" at the end of this section.
 The clock of the capture, which has to pass at 125 MHz, reaches 130 to 148 MHz, that of the offsets and the test signal, 250 MHz, 258 to 295 MHz, and that of the registers, 62.5 MHz, 86 to 97 MHz.
 It has 875 of the 1280 flip-flops, 1040 of the 1280 LUTs and 6 of the 7 block RAMs.
 The placer of nextpnr is told to look more at the delays, `--placer-heap-timingweight 25 --placer-heap-critexp 3`:
@@ -220,7 +220,7 @@ before the test signal was added, the slowest of eight seeds had 134 MHz with th
 - **The port of the PLL needs one setting**, `PLL_USE_WB` `ENABLED`, as in Hantek's configuration.
   By the database the wires between the EFB and the PLL are fixed and have no bits, so they are not in `spi.v`.
   With the pins of both in the netlist nextpnr takes the writes, and stops at the data that the PLL gives back.
-- **[G]** That the PLL of a scope takes the divider from this design as from Hantek's was not tried.
+- The PLL of a 2C72 takes the divider from this design, seen on a device: the frequency of a signal was right at all clocks.
 - **Register `05`** reads `47 57 03 00 00 00 f3 00`.
 - **The registers** that it has, written and read, are listed at the top of `third.v`; every other register reads 0.
   They are Hantek's, except `16`, below, and `13`: written, it is the wait of an auto sweep for its trigger, in periods of 1.05 ms;
@@ -246,8 +246,7 @@ before the test signal was added, the slowest of eight seeds had 134 MHz with th
 - **The test signal**, `PR8C`, is a square wave of the frequency in register `18`, times 2^32 / 250 MHz, as Hantek's generator has it.
   It is low until the first write, and does not depend on bit 6 of register `02`.
   A new frequency begins with one half of a period of another length; the same one written again changes nothing.
-  **[G]** That the output of a 2C model has its test signal from this pad:
-  Hantek's design puts the sign of its table there, and the sign of the table is what came out of a 2C72.
+  On a 2C72 it is the test signal that comes out, seen on a device.
 - **With one channel** a sample is a byte, and the capture ends with a whole pair: one sample more is taken if it has to be.
 - **The ring** has the order of Hantek's: channel 1 at the even addresses with both channels on, and with the interleaved sampling the half of channel 2 there, whichever channel it samples.
   Nothing is written after the last sample.
@@ -260,7 +259,7 @@ before the test signal was added, the slowest of eight seeds had 134 MHz with th
   without a divider the one with the code that made the comparator change, and with one the first that is taken from that code on.
   The samples go through as many flip-flops as the comparator has.
   Register `03` is the end of the samples after it, to the sample, but for the one more of an odd number with one channel.
-- **Register `16`** is for finding out on a device which edge of its clock suits each half of the ADC.
+- **Register `16`** is for the edge of its clock that suits each half of the ADC, which the firmware writes by the clock: see "On a scope".
   Bit 0 inverts the clock of the half of channel 1 and bit 2 that of the half of channel 2; bit 1 writes the pattern of the second design.
 
 **What crosses** between the clock of the registers and that of the capture, which have nothing to do with each other:
@@ -281,10 +280,28 @@ All of them are nextpnr's estimates.
   The halves of a 2C72 with Hantek's design were within 0.012 rad of each other ("7" in `docs/quirks.md`), which is 0.26 ns if it was so at 7.3 MHz, the highest frequency there.
 - The 8 bits of a half come to their flip-flops 0.6 to 2.1 ns apart.
   In the bitstream of the second design that took the right codes on a device at both edges of the clock it is 0.6 ns.
-  How much room there is was not measured: a fast signal and register `16` are to tell.
+  How much room there is depends on the clock of the ADC: see "On a scope" below.
 
 **The seed for a scope is 10**: 146, 319 and 90 MHz, 0.01 ns between the clocks of the ADC, and the bits 1.23 and 0.79 ns apart.
 Of 30 seeds 27 pass; this one was chosen for its clocks and for the delays to the ADC together.
+
+**On a scope**, a 2C72, the design with the seed 10 was loaded twice (2026-12-24 and 2026-12-25), over the SPI port.
+The firmware went on with it, and it measured as Hantek's design did just before: "Loading the SRAM" in `docs/fpga.md` has the numbers.
+
+- Of 140000 reads and as many starts none was lost, where Hantek's design lost some 0.45 % of 100000.
+- **The codes come some 10 ns after the edge of the clock that takes them**, a whole period at 100 MHz.
+  So one setting of register `16` is not right at every clock:
+
+| Clock of the ADC | As they are, 0 | Both inverted, 5 |
+| --- | --- | --- |
+| 125 MHz | Right | Wrong codes on channel 2 |
+| 100 MHz | Wrong codes on both channels | Right |
+| 71.4 MHz and 38.5 MHz | Right, the halves 0.7 ns off half a period | Right, the halves 0.1 ns off |
+
+- A wrong code is one between two, as `255` where 127 and 128 meet.
+  The firmware writes 0 at 125 MHz and 5 at every slower clock, and no wrong code was seen after that.
+  Keep the edges in mind after a change of the seed or of the places of the LUTs of these clocks:
+  `tools/check-third.py` of hantek2xx2-fw looks for wrong codes at every clock.
 
 What stands still for long needs no flip-flops on its way: the logic between the bytes of a register and the capture has 40 ns or more, and nextpnr gives its delay as "Max delay".
 Look at that number after a change: it is 8 to 10 ns.
