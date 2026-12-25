@@ -205,8 +205,8 @@ Seen on the same 2C72 (2026-12-24) with the design of the commit `5126341`, load
 
 `third.v` is an acquisition that the firmware works with in place of Hantek's design.
 It has the clock of the capture, the input stages, the offsets, the capture with its trigger, and the generator with its table.
-It has not the largest and smallest codes, register `0c`, and the amplitude and the offset of the generator, registers `1c` and `1e`, are to be in the table that the firmware writes.
-The firmware does not do that yet, and the design with the generator was not loaded into a scope: `47 57 03 00`, the one before it, was.
+It has not the largest and smallest codes, register `0c`, and the amplitude and the offset of the generator, registers `1c` and `1e`, are in the table that the firmware writes (`awg::code_bytes` in hantek2xx2-fw).
+The design with the generator was not loaded into a scope yet: `47 57 03 00`, the one before it, was.
 What is below is from `xo2/`, with seven values of `--seed`, but for "On a scope" at the end of this section.
 The clock of the capture, which has to pass at 125 MHz, reaches 130 to 156 MHz, that of the generator, 125 MHz too, 177 to 192 MHz, that of the offsets, 250 MHz, 273 to 332 MHz, and that of the registers, 62.5 MHz, 88 to 98 MHz.
 It has 870 of the 1280 flip-flops, 1050 of the 1280 LUTs and all 7 block RAMs.
