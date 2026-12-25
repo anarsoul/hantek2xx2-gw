@@ -206,7 +206,7 @@ Seen on the same 2C72 (2026-12-24) with the design of the commit `5126341`, load
 `third.v` is an acquisition that the firmware works with in place of Hantek's design.
 It has the clock of the capture, the input stages, the offsets, the capture with its trigger, and the generator with its table.
 It has not the largest and smallest codes, register `0c`, and the amplitude and the offset of the generator, registers `1c` and `1e`, are in the table that the firmware writes (`awg::code_bytes` in hantek2xx2-fw).
-The design with the generator was not loaded into a scope yet: `47 57 03 00`, the one before it, was.
+It was loaded into a 2C72, which has no DAC: of the generator only the test signal was seen on a scope.
 What is below is from `xo2/`, with seven values of `--seed`, but for "On a scope" at the end of this section.
 The clock of the capture, which has to pass at 125 MHz, reaches 130 to 156 MHz, that of the generator, 125 MHz too, 177 to 192 MHz, that of the offsets, 250 MHz, 273 to 332 MHz, and that of the registers, 62.5 MHz, 88 to 98 MHz.
 It has 870 of the 1280 flip-flops, 1050 of the 1280 LUTs and all 7 block RAMs.
@@ -315,12 +315,15 @@ All of them are nextpnr's estimates.
 
 **The seed for a scope is 16**: 149 MHz for the capture, 180, 303 and 94 MHz for the others, 0.04 ns between the clocks of the ADC, the bits of its halves 0.74 and 0.80 ns apart, and the codes of the DAC still for 2.9 ns before the edge and 3.9 ns after it.
 Of 30 seeds 29 pass.
-It was not loaded into a scope yet.
+It was loaded into a 2C72, see below.
 It was 10 for the design before it had the table of the generator, the commit `d0d460c`:
 146, 319 and 90 MHz, 0.01 ns between the clocks of the ADC, and the bits 1.23 and 0.79 ns apart.
 Of 30 seeds 27 passed; this one was chosen for its clocks and for the delays to the ADC together.
 
-**On a scope**, a 2C72, that one was loaded twice (2026-12-24 and 2026-12-25), over the SPI port.
+**With the seed 16**, a 2C72 (2026-12-25) measured as with Hantek's design again, and its test signal had the duty cycle that was set, 10 % to 90 %, also after 150 changes of the table while it was read.
+There was no wrong code with the edges below, and the halves of the ADC were half a period apart within 0.43 ns with a signal of 1.6 MHz to 7.9 MHz.
+
+**On a scope**, a 2C72, the design with the seed 10 was loaded twice (2026-12-24 and 2026-12-25), over the SPI port.
 The firmware went on with it, and it measured as Hantek's design did just before: "Loading the SRAM" in `docs/fpga.md` has the numbers.
 
 - Of 140000 reads and as many starts none was lost, where Hantek's design lost some 0.45 % of 100000.
