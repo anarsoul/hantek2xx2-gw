@@ -19,7 +19,7 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
   What has a clock (flip-flops, the write of a RAM, the ports of a block RAM, the Wishbone port of the EFB) is kept by the edge of its clock:
   all of an edge take their inputs first, then change what they drive.
   A step is 2 ns, half a period of the fastest clock of the PLL; which output of the PLL a primary clock is, `Design::source` tells.
-  `Divided` is CLKOS, whose divider the design can change through the EFB, as `c8 07` does.
+  `Divided` is CLKOS, whose divider the design can change through the EFB, as `c8 07` does, if it has `PLL_USE_WB` `ENABLED`.
   `Sim::spi`, `Sim::write` and `Sim::read` are the processor's side, a byte at a time through the EFB; `Sim::frame` writes down chosen pads at every change.
   The top of the file lists what is modelled and from where.
 - `blocks.rs`: the SPI slave of the EFB behind its Wishbone port, and the block RAM with its widths.
@@ -41,7 +41,7 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
   the wait of an auto sweep would take many minutes to run.
   `c807=` sets the divider of CLKOS (`Sim::divide_clkos`), and the clocks of the signal are those of CLKOS.
 - `trial.rs`: `check`, whether the configuration made of `gateware/trial.v` does what it should.
-  `port_stays` tells whether a design keeps the configuration port on, `SLAVE_SPI_PORT` `ENABLE`: `first.rs` and `second.rs` ask it too.
+  `port_stays` tells whether a design keeps the configuration port on, `SLAVE_SPI_PORT` `ENABLE`: `first.rs`, `second.rs` and `third.rs` ask it too.
   Its parts run on threads, each with a `Sim` of its own; `gateware/test.sh` builds the designs and calls both checks.
 - `first.rs`: `check`, whether the configuration made of `gateware/first.v` does what it should:
   the frames to the input stages from the first clock on, the offsets, the pads that stay low, the version, and that it drives no other pad.
@@ -49,7 +49,9 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
   Both check with `trial::addresses` that the design uses no register of the EFB but those of the SPI slave.
 - `second.rs`: `check`, whether the configuration made of `gateware/second.v` does what it should:
   the captures of a ramp that the ADC gives by the clock on its pad, those of the pattern, the clock of the ADC, the offsets, what bit 2 of register 16 gives the input stages, and with `first.rs` the input stages and the pads that stay low.
-- `main.rs`: the command line, `xo2 trace`, `xo2 sim`, `xo2 cdc`, `xo2 select`, `xo2 capture`, `xo2 run`, `xo2 trial`, `xo2 first` and `xo2 second`.
+- `third.rs`: `check`, whether the configuration made of `gateware/third.v` does what it should so far:
+  the clock of the capture on the pad of the ADC with each divider that `c8 07` writes, that no other register of the EFB can be written with `c8`, that the PLL has its port on (`PLL_USE_WB`), and with `first.rs` the offsets, the input stages and the pads that stay low.
+- `main.rs`: the command line, `xo2 trace`, `xo2 sim`, `xo2 cdc`, `xo2 select`, `xo2 capture`, `xo2 run`, `xo2 trial`, `xo2 first`, `xo2 second` and `xo2 third`.
 
 The first version was in Python (`tools/xo2trace.py`, `tools/xo2sim.py`).
 For the configuration of the 2C72 this one prints the same as those, in 1.8 s where they took 299 s.

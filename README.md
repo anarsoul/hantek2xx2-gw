@@ -3,10 +3,12 @@
 Towards an open gateware for the FPGA of the Hantek 2C42, 2C72, 2D42 and 2D72 handheld scopes, a Lattice LCMXO2-1200HC, and the tools to look into the one that Hantek made.
 The open firmware for the processor of these scopes is [hantek2xx2-fw](https://github.com/anarsoul/hantek2xx2-fw), where this was started.
 
-There is no gateware for the scope here yet, only a trial that shows what the open tools can do, a first design to load into a scope, which keeps the board quiet and does nothing else, and a second one that takes a capture without a trigger.
-`gateware/first.v` was loaded into the SRAM of a 2C72, by the firmware, and so was `gateware/second.v`; no program here writes to a device.
+There is no gateware for the scope here yet, only a trial that shows what the open tools can do and three designs to load into a scope:
+a first one that keeps the board quiet and does nothing else, a second one that takes a capture without a trigger, and a third one, only begun, which is to become the acquisition for the firmware.
+`gateware/first.v` was loaded into the SRAM of a 2C72, by the firmware, and so was `gateware/second.v`; `gateware/third.v` was not.
+No program here writes to a device.
 
-- [gateware/](gateware/README.md): the two designs, how they are built with yosys, nextpnr and prjtrellis, how one is loaded without writing the flash, and what was found.
+- [gateware/](gateware/README.md): the designs, how they are built with yosys, nextpnr and prjtrellis, how one is loaded without writing the flash, and what was found.
 - [xo2/](xo2/README.md): a program that reads a decoded configuration of the FPGA, follows its routing and runs its logic on the computer.
 - `tools/xo2unpack.py`: decodes a bitstream into the `.config` text of prjtrellis, which `xo2/` reads:
   `tools/xo2unpack.py fpga-config.bin --db prjtrellis-db > fpga.config`.

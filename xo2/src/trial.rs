@@ -56,10 +56,11 @@ pub(crate) fn same(faults: &mut Faults, what: &str, got: &[u8], want: &[u8]) {
 /// port to the flash.
 const SPI_SLAVE: std::ops::RangeInclusive<u8> = 0x54..=0x5d;
 
-/// The registers of the EFB that the design used so far and should not have.
-pub(crate) fn addresses(sim: &Sim) -> Faults {
+/// The registers of the EFB that the design used so far and should not have: any but those of the SPI
+/// slave and `more`.
+pub(crate) fn addresses(sim: &Sim, more: &[u8]) -> Faults {
     (0..=255)
-        .filter(|adr| sim.efb.used(*adr) && !SPI_SLAVE.contains(adr))
+        .filter(|adr| sim.efb.used(*adr) && !SPI_SLAVE.contains(adr) && !more.contains(adr))
         .map(|adr| format!("the design uses the register {adr:02x} of the EFB"))
         .collect()
 }
@@ -170,7 +171,7 @@ fn registers(sim: &mut Sim) -> Faults {
     same(&mut faults, what, &sim.read(3, 4), &[4, 3, 2, 1]);
     // What writes another register of the EFB in Hantek's design.
     sim.spi(&[0xc8, 0x71, 0xa5], 0);
-    faults.extend(addresses(sim));
+    faults.extend(addresses(sim, &[]));
     faults
 }
 

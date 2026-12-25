@@ -1,9 +1,10 @@
 // The processor's side of a gateware: the EFB with its SPI slave and the framing of Hantek's
-// registers. Used by trial.v, first.v and second.v.
+// registers. Used by trial.v, first.v, second.v and third.v.
 //
-// The Wishbone addresses are constants, those of the SPI slave, 54 to 5d: the registers 70 to 75 of
-// the EFB are its port to the flash, and nothing that comes over the SPI may choose an address.
-// `xo2 trial`, `xo2 first` and `xo2 second` check which ones the design uses.
+// The Wishbone addresses are constants, those of the SPI slave, 54 to 5d, and with DIVIDER the one of
+// the divider of CLKOS, 07: the registers 70 to 75 of the EFB are its port to the flash, and nothing
+// that comes over the SPI may choose an address. `xo2 trial`, `xo2 first`, `xo2 second` and `xo2 third`
+// check which ones the design uses.
 (* blackbox *)
 module EFB(input WBCLKI, WBRSTI, WBCYCI, WBSTBI, WBWEI,
   input WBADRI0, WBADRI1, WBADRI2, WBADRI3, WBADRI4, WBADRI5, WBADRI6, WBADRI7,
@@ -14,14 +15,18 @@ endmodule
 
 // The framing:
 //   write: a8, register, 1 to 4 bytes; read: a0, register, a byte that is ignored, then the bytes;
-//   read samples: a4, 01, address low, address high, 4 bytes that are ignored, then the samples.
+//   read samples: a4, 01, address low, address high, 4 bytes that are ignored, then the samples;
+//   with DIVIDER: c8, 07, the divider of CLKOS less one. The PLL has to have PLL_USE_WB ENABLED: its
+//   port is on the EFB by fixed wires, which are not in the netlist. Only 3 to 127 are taken: below 3
+//   CLKOS is faster than the 125 MHz that the design is made for, and the divider ends at 128. After
+//   c8 no other register is taken, unlike in Hantek's design, which writes any one of the EFB.
 // The EFB takes SPITXDR as a byte starts, but for the high bit, which is out since the byte before,
 // and sets TRDY then. So SPITXDR is written only while TRDY is set, in byte k for byte k + 1, and is
 // full from then to the start of that byte: with a write in the pause between two bytes a 2C72 got
 // each byte early and with a wrong high bit. RRDY comes first: byte k - 1 is known when byte k + 1 is
 // written, so the register, byte 1, is in time for the first byte of the answer, byte 3.
 // Each step below is a clock, with little logic between two flip-flops: the speed grade is -4.
-module spi_registers(input clk, input cs,
+module spi_registers #(parameter DIVIDER = 0) (input clk, input cs,
   output reg [3:0] n,              // the bytes of the frame so far, 15 for more
   output reg [7:0] rx,             // the last byte
   output reg [7:0] register,
@@ -50,9 +55,10 @@ module spi_registers(input clk, input cs,
   reg [2:0] css = 3'b111; always @(posedge clk) css <= {css[1:0], cs};
   wire begins = css[2] && !css[1];
 
-  localparam INIT = 0, POLL = 1, RX = 2, TAKE = 3, ADDRESS = 4, LOOK = 5, TX = 6;
+  localparam INIT = 0, POLL = 1, RX = 2, TAKE = 3, ADDRESS = 4, LOOK = 5, TX = 6, DIVIDE = 7;
   reg [2:0] state = INIT; reg gap = 0;
   reg writes = 0, reads = 0;       // the command of the frame
+  reg clocks = 0, divide = 0;      // the frame is c8, and rx is a divider to write
   reg [7:0] reply = 0;
   assign taken = state == LOOK;
   wire [1:0] place = n[1:0] - 2'd2;
@@ -60,7 +66,7 @@ module spi_registers(input clk, input cs,
     gap <= 0; put <= 0;
     case (state)
       TAKE: begin                  // n: the number of this byte
-        if (n == 0) begin writes <= rx == 8'ha8; reads <= rx == 8'ha0; fetch <= rx == 8'ha4; end
+        if (n == 0) begin writes <= rx == 8'ha8; reads <= rx == 8'ha0; fetch <= rx == 8'ha4; clocks <= DIVIDER && rx == 8'hc8; end
         if (n == 1) begin register <= rx; known <= rx[7:5] == 0; end
         at <= {register[4:0], place};
         put <= writes && known && n >= 2 && n < 6;
@@ -69,20 +75,22 @@ module spi_registers(input clk, input cs,
       end
       ADDRESS: begin               // n: one more
         if (!put) at <= {register[4:0], place};
+        divide <= clocks && n == 3 && register == 8'h07 && !rx[7] && (rx[6:2] != 0 || rx[1:0] == 3);
         state <= LOOK;
       end
       LOOK: begin
         reply <= answer;
-        state <= POLL;
+        state <= divide ? DIVIDE : POLL;
       end
       default: if (!cyc) begin
         if (!gap) begin
           cyc <= 1;
-          we <= state == INIT || state == TX;
+          we <= state == INIT || state == TX || state == DIVIDE;
           case (state)
             INIT: begin adr <= 8'h55; dout <= 8'h80; end
             POLL: adr <= 8'h5a;
             RX:   adr <= 8'h5b;
+            DIVIDE: begin adr <= 8'h07; dout <= rx; end
             default: begin adr <= 8'h59; dout <= (reads || fetch) && n >= 2 ? reply : 8'hff; end
           endcase
         end
@@ -95,6 +103,6 @@ module spi_registers(input clk, input cs,
         endcase
       end
     endcase
-    if (begins) begin n <= 0; writes <= 0; reads <= 0; fetch <= 0; end
+    if (begins) begin n <= 0; writes <= 0; reads <= 0; fetch <= 0; clocks <= 0; end
   end
 endmodule

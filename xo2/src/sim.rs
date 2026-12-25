@@ -40,7 +40,8 @@
 //!   edges together, and locked, whatever the configuration sets its
 //!   dividers to. Which primary clock is which output is followed back from
 //!   the centre mux. Of its registers in the EFB only 07 does something, the
-//!   divider of CLKOS less one, which the command `c8 07` writes: CLKOS is
+//!   divider of CLKOS less one, which the command `c8 07` writes, and only
+//!   with `PLL_USE_WB` `ENABLED`: its wires to the EFB are fixed. CLKOS is
 //!   500 MHz divided by it from its next rising edge on. That this is so,
 //!   and that the PLL takes it at once and stays locked, is guessed. A period
 //!   is a whole number of steps, but its high part may be a step shorter than
@@ -284,7 +285,7 @@ impl Net {
 }
 
 /// The register of the EFB that has the divider of CLKOS, less one.
-const CLKOS_DIVIDER: u8 = 0x07;
+pub(crate) const CLKOS_DIVIDER: u8 = 0x07;
 
 /// CLKOS, whose period can change while the design runs. Times are in steps.
 struct Divided {
@@ -369,6 +370,8 @@ pub struct Sim {
     /// The signals whose changes are counted: the signal, its level at the last step and the count.
     counted: Vec<(Sig, u8, u32)>,
     clkos: Divided,
+    /// The PLL takes what is written to its registers in the EFB, `PLL_USE_WB`.
+    pll_port: bool,
     /// What is put on signals after each rising edge of CLKOS.
     pub(crate) feed: Option<Feed>,
 }
@@ -405,6 +408,7 @@ impl Sim {
             watch: None,
             counted: Vec::new(),
             clkos: Divided::new(2 * PLL[CLKOS].half),
+            pll_port: false,
             feed: None,
         };
         sim.create(Wire::One, 1);
@@ -492,6 +496,9 @@ impl Sim {
             } else if kind == "CIB_CFG0" {
                 self.build_efb(d, at);
             } else if kind.starts_with("GPLL") {
+                self.pll_port |= d.is(t, "PLL_USE_WB", "ENABLED");
+                // The PLL is a row below the tile and a column to the right, by the names of the database.
+                let at = (at.0 + 1, at.1 + 1);
                 for (out, clock) in self.clock_of.into_iter().zip(self.primary) {
                     self.sig.insert(Wire::at(at, out.wire), clock);
                 }
@@ -1136,9 +1143,7 @@ impl Sim {
     pub fn step(&mut self, count: u64) {
         for _ in 0..count {
             self.step_no += 1;
-            let divider = self
-                .efb
-                .used(CLKOS_DIVIDER)
+            let divider = (self.pll_port && self.efb.used(CLKOS_DIVIDER))
                 .then(|| self.efb.register(CLKOS_DIVIDER));
             let clkos = self.clkos.level(self.step_no, divider);
             for n in 0..4 {

@@ -178,7 +178,7 @@ fn registers(sim: &mut Sim) -> Faults {
         }
         writes(sim);
     }
-    faults.extend(addresses(sim));
+    faults.extend(addresses(sim, &[]));
     faults
 }
 

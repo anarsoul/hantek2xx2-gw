@@ -15,7 +15,7 @@ The firmware and the description of the hardware are in hantek2xx2-fw, <https://
 - `cd xo2 && cargo test && cargo clippy --all-targets && cargo fmt --check`.
 - `cd xo2 && cargo run --release -- --help`: the commands of `xo2`, see [xo2/README.md](xo2/README.md).
 - `tools/xo2unpack.py`: decodes a bitstream into the `.config` text that `xo2` reads.
-- `gateware/test.sh DB SEED...`: builds the designs of `gateware/` with these seeds of nextpnr and checks the clocks and, with `xo2 trial`, `xo2 first` and `xo2 second`, what they do.
+- `gateware/test.sh DB SEED...`: builds the designs of `gateware/` with these seeds of nextpnr and checks the clocks and, with `xo2 trial`, `xo2 first`, `xo2 second` and `xo2 third`, what they do.
   See "Checking it" in `gateware/README.md`.
 - `tools/semlines.py`: the line breaks of Markdown, see below.
 
@@ -40,7 +40,7 @@ Putting one back on an erased FPGA was never tried: treat an erase as the end of
 - Keep `SLAVE_SPI_PORT` `ENABLE` in every design: without it the port does not answer after the design is loaded.
 - **The registers `70` to `75` of the EFB are its port to the same flash [G]**, by Lattice's map, and a design reaches them over Wishbone, without PB4.
   Give the Wishbone master of a gateware its addresses as constants, those of the SPI slave (`54` to `5d`) and of what else it needs, and never an address that comes over the SPI.
-  `gateware/spi.v` does so, and `xo2 trial`, `xo2 first` and `xo2 second` check it.
+  `gateware/spi.v` does so, and `xo2 trial`, `xo2 first`, `xo2 second` and `xo2 third` check it.
   Hantek's design takes one from the command `c8`, which the firmware sends for the divider of the clock only:
   a gateware takes `c8 07` as that divider and nothing else after `c8`.
 - The calibration of the factory and the serial number are in the UFM of each device and nowhere else for certain:
@@ -59,7 +59,7 @@ Putting one back on an erased FPGA was never tried: treat an erase as the end of
   - nextpnr gives a path from one clock to another as "Max delay" and does not say whether it passes:
     take such a signal through a synchronizer, and a number of more than one bit as one that stands still while a synchronized bit tells of it.
     The clocks of the PLL are not in step with each other on the chip: nextpnr takes them to the global nets over ordinary routing.
-  - Run `gateware/test.sh` with several seeds after a change, and extend `xo2/src/trial.rs`, `xo2/src/first.rs` or `xo2/src/second.rs` with what the gateware is to do.
+  - Run `gateware/test.sh` with several seeds after a change, and extend `xo2/src/trial.rs`, `xo2/src/first.rs`, `xo2/src/second.rs` or `xo2/src/third.rs` with what the gateware is to do.
     The simulation knows no delays, so it says nothing about the timing.
 - The firmware of hantek2xx2-fw is the other side of the registers:
   keep their numbers, their bytes and the framing (`a8`, `a0`, `a4`, `c8`, `50`) as `docs/fpga.md` has them.

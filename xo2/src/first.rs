@@ -124,7 +124,7 @@ pub(crate) fn stage(d: &Design, pads: &[&str; 3], after: u8) -> Result<Faults, S
 }
 
 /// The offsets: 7629 Hz, half of it high.
-fn offsets(sim: &mut Sim) -> Faults {
+pub(crate) fn offsets(sim: &mut Sim) -> Faults {
     let mut faults = Faults::new();
     for pad in OFFSETS {
         let seen = sim.frame(&[pad], |sim| {
@@ -166,7 +166,7 @@ fn registers(sim: &mut Sim) -> Faults {
         }
         writes(sim);
     }
-    faults.extend(addresses(sim));
+    faults.extend(addresses(sim, &[]));
     faults
 }
 

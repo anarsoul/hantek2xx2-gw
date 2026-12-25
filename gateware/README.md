@@ -12,9 +12,10 @@ Started on 2026-12-23.
   It does not drive the input stages, see "The first design".
 - `first.v`, `first.lpf`: the first design to load into a scope, see "The first design".
 - `second.v`, `second.lpf`: a capture of channel 1 without a trigger, see "The second design".
-- `spi.v`: the EFB with its SPI slave and the framing of the registers, used by all three.
+- `third.v`, `third.lpf`: the beginning of the acquisition for the firmware, see "The third design".
+- `spi.v`: the EFB with its SPI slave and the framing of the registers, used by all four, and for the third the divider of CLKOS, `c8 07`.
 - `nextpnr-efb.patch`: what nextpnr lacks for the EFB, see below.
-- `test.sh`: builds the three designs with the seeds that it is given and checks each result, see "Checking it".
+- `test.sh`: builds the four designs with the seeds that it is given and checks each result, see "Checking it".
 
 ## Building it
 
@@ -38,14 +39,14 @@ and `xo2 run` or `xo2 trial` on `trial2.config`.
 
     gateware/test.sh prjtrellis-db 1 2 3 4 5 6
 
-builds the three designs with each of these values of `--seed`, four at a time (78 s for these six with `JOBS=6`), and ends with 1 if a clock does not pass or `xo2 trial`, `xo2 first` or `xo2 second` finds a fault.
+builds the four designs with each of these values of `--seed`, four at a time (100 s for these six with `JOBS=6`), and ends with 1 if a clock does not pass or `xo2 trial`, `xo2 first`, `xo2 second` or `xo2 third` finds a fault.
 `DESIGNS=first` builds only that one, and `JOBS` sets how many are built at a time.
 The bitstream of `first` with the seed 1 is `target/gateware/first-1.bit`.
 `NEXTPNR` names nextpnr if it is not in the `PATH`, and `CHIPDB` its file `chipdb-LCMXO2-1200.bin` if it does not find that.
 CI does not run it: it has neither the patched nextpnr nor the database.
 
 `xo2 trial` checks what is under "What was found" of the registers, the block RAM, the generator and the pulse train; the simulation knows no delays.
-`xo2 first` checks what is under "The first design", and `xo2 second` what is under "The second design".
+`xo2 first` checks what is under "The first design", `xo2 second` what is under "The second design", and `xo2 third` what is under "The third design".
 
 `xo2 run` does the steps of its command line with any configuration that has the chip select on `PB4C`, Hantek's too:
 
@@ -83,7 +84,7 @@ The bytes before the `|` came back with those that were sent, the ones after it 
   The trial names the pins of the TQFP100; the configuration is the same for the three, as it has pads and not pins.
   The chip of a 2C72 is marked `LCMXO2-1200HC-4TG100C`, the TQFP100 (`docs/jtag.md`).
 - **250 MHz takes one LUT between two flip-flops.**
-  At the speed grade `-4`, which the chip of a 2C72 has by its marking, the generator of the trial reaches 299 to 322 MHz with six values of `--seed`.
+  At the speed grade `-4`, which the chip of a 2C72 has by its marking, the generator of the trial reaches 259 to 321 MHz with six values of `--seed`, five of them above 300 MHz.
   It was 263 to 289 MHz until the carry of the pulse train was made a LUT of its own:
   yosys had made it of two LUTs in a row, to share one, and with another placement that gave 230 MHz.
   What was tried for the phase, before that:
@@ -115,7 +116,7 @@ The bytes before the `|` came back with those that were sent, the ones after it 
   - `xo2/` wrote the RAM of a tile on every clock, as Hantek's design does, and did not look at the write enable.
   - `trial.v` answered a byte late.
 - **The clock of the registers has a margin.**
-  With a step of the frame on each clock it reaches 88 to 99 MHz at the grade `-4`, for 62.5 MHz. yosys makes a shifter of a byte written into a number by an index, `step[8 * at +: 8]`, and that alone took it down to 50 MHz.
+  With a step of the frame on each clock it reaches 86 to 99 MHz at the grade `-4`, for 62.5 MHz. yosys makes a shifter of a byte written into a number by an index, `step[8 * at +: 8]`, and that alone took it down to 50 MHz.
 - **The chip select goes through a synchronizer**, which Hantek's design leaves out ("The clocks of the FPGA" in `docs/fpga.md`).
   A frame begins at its falling edge, and its rising edge resets nothing: the last byte of a write is still in the EFB then.
 
@@ -126,7 +127,7 @@ The bytes before the `|` came back with those that were sent, the ones after it 
 ## The first design
 
 `first.v` keeps the board quiet and shows that it runs, nothing else: no capture, no trigger, no generator, and a write of any register changes nothing.
-In `xo2/` it does all that is below, with six values of `--seed`; its clock of 62.5 MHz reaches 136 to 158 MHz.
+In `xo2/` it does all that is below, with six values of `--seed`; its clock of 62.5 MHz reaches 139 to 160 MHz.
 
 - **The input stages** get the byte `f0`, DC and GND, every 131 us, the first time some 3 us after the start.
   The bits 0 and 3, the coils of the relay, are never set.
@@ -146,7 +147,7 @@ In `xo2/` it does all that is below, with six values of `--seed`; its clock of 6
 
 `second.v` takes a capture, to find out on a device whether the clock of the ADC, the moment its data is taken, the memory and the read of the samples are right.
 All below is from `xo2/`, with six values of `--seed`, unless it says that it was seen on a device.
-Its clock of 125 MHz reaches 182 to 207 MHz and that of 62.5 MHz 99 to 107 MHz.
+Its clock of 125 MHz reaches 171 to 204 MHz and that of 62.5 MHz 101 to 106 MHz.
 
 - **The input stages** get one of two constant bytes, by bit 2 of register `16`:
   `f0`, GND, as in the first design and from the start on, or `90`, DC and the gain of 500 mV/div.
@@ -197,6 +198,24 @@ Seen on the same 2C72 (2026-12-24) with the design of the commit `5126341`, load
   Those of one capture are a multiple of 102 samples apart, 816 ns or 1.2 MHz.
   **[G]** They come from outside the ADC, such as a converter of the power supply.
 - No relay was heard, Hantek's design was back after the power was off and on, and the UFM was as before.
+
+## The third design
+
+`third.v` is to become the acquisition that the firmware works with in place of Hantek's design.
+So far it has the clock of the capture and is quiet otherwise, as the first design.
+All below is from `xo2/`, with six values of `--seed`; it was not loaded into a scope.
+Its clock of 62.5 MHz reaches 139 to 160 MHz.
+
+- **`c8 07`** writes the divider of CLKOS less one, as in Hantek's design: CLKOS is 500 MHz / 4 when the design is loaded, and 500 MHz / 5 after `c8 07 04`.
+  The pad `PR5A`, the clock of the ADC of channel 1, has CLKOS all the time.
+- Only 3 to 127 are taken.
+  Below 3 CLKOS is faster than the 125 MHz that nextpnr checks, and the largest divider of the PLL is 128.
+- After `c8` no register but `07` is taken: Hantek's design writes any register of the EFB, those of the flash too.
+- **The port of the PLL needs one setting**, `PLL_USE_WB` `ENABLED`, as in Hantek's configuration.
+  By the database the wires between the EFB and the PLL are fixed and have no bits, so they are not in `spi.v`.
+  With the pins of both in the netlist nextpnr takes the writes, and stops at the data that the PLL gives back.
+- **[G]** That the PLL of a scope takes the divider from this design as from Hantek's was not tried.
+- **Register `05`** reads `47 57 03 00 00 00 f3 00`, and every other register 0.
 
 ## Loading the first design over JTAG
 
