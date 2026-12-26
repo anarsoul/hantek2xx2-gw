@@ -369,10 +369,10 @@ The firmware went on with it, and it measured as Hantek's design did just before
 
 **The clocks of the ADC from the registers of their pads**, as in Hantek's design, were tried and are not better than the LUTs.
 It is the branch `oddr`, with the seed 65, on the same 2C72 (2026-12-26).
-Both were tried with the pads of these clocks as Hantek's have them too, `DRIVE=24 SLEWRATE=FAST`: `third.lpf` sets nothing, which is `DRIVE` 8 and `SLOW`.
+Both were tried with slow pads for these clocks, `DRIVE` 8 and `SLOW`, which nextpnr takes by itself, and with fast ones, `DRIVE=24 SLEWRATE=FAST`, as Hantek's design has them.
 How far the halves are off half a period, in ns, on CH1 and CH2, with the edges that the firmware takes, each number the mean of 4 medians of 12 captures:
 
-| Clock of the ADC | LUTs, one median | LUTs, fast pads | Registers | Registers, fast pads |
+| Clock of the ADC | LUTs, slow pads, one median | LUTs, fast pads | Registers, slow pads | Registers, fast pads |
 | --- | --- | --- | --- | --- |
 | 125 MHz, as they are | -0.30, +0.04 | +0.10, +0.07 | -0.07, 0.00 | +0.13, 0.00 |
 | 100 MHz, inverted | +0.42, -0.02 | +0.41, +0.09 | +0.56, +0.21 | +0.57, +0.26 |
@@ -383,7 +383,9 @@ How far the halves are off half a period, in ns, on CH1 and CH2, with the edges 
   There were 3500 to 3800 in 60 captures of a channel, and 1800 to 2100 with the registers and the fast pads.
   So the way of the clock out of the FPGA is not most of the 10 ns, and one setting of register `16` is right at every clock with none of them.
 - The seed 65 has other ways for the data than the seed 16, so not all of the difference has to be from the registers.
-- With `main` as it is nothing is lost: the LUTs, the seed 16, and the pads as they were.
+- So `third.v` has the LUTs, and since then the fast pads: they are no worse than the slow ones here, and Hantek's design has them.
+  The place of everything is the same as before, and so is the seed, 16.
+  The release `v20261225` has the slow pads, and only with those was a 2D42 tried, and all of "With the seed 16" above seen.
 
 What stands still for long needs no flip-flops on its way: the logic between the bytes of a register and the capture has 40 ns or more, and nextpnr gives its delay as "Max delay".
 Look at that number after a change: it is 8 to 10 ns.

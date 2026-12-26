@@ -8,6 +8,7 @@ The firmware takes it from here when it is built with its feature `fpga-load`, a
   Read "Loading the SRAM" in `docs/fpga.md` of the firmware before you load it.
 - What it was seen to do on a scope, and which commit was tried, is in "The third design" in `gateware/README.md`.
   The generator with its DAC works on a 2D42, with the release `v20261225`; it was not tried on a 2D72.
+  Since that release the pads of the clocks of the ADC have the drive and the slew rate of Hantek's design, which was tried on a 2C72 only.
 
 GitHub Actions built it from the sources of this tag, with the tools of `gateware/tools.sh`, and checked it with `gateware/test.sh`.
 Its SHA-256 is the one in `gateware/third.sha256`.
