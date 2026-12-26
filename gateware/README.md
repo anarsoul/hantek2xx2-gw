@@ -387,6 +387,21 @@ How far the halves are off half a period, in ns, on CH1 and CH2, with the edges 
   The place of everything is the same as before, and so is the seed, 16.
   The release `v20261225` has the slow pads, and only with those was a 2D42 tried, and all of "With the seed 16" above seen.
 
+**With the seed 16 and the fast pads**, the release `v20261226`, a 2C72 (2026-12-26) went through everything once more, with its test signal at both channels:
+
+- An hour of 3279 settings in a random order, 13356 captures: the trigger and the amplitude were right in all of them, and of 131000 reads and as many starts none was lost.
+- The zero calibration, the roll, the auto set at 50 Hz to 1 MHz, the spectrum and X-Y with a signal at both channels work.
+- No wrong code with a signal of 9.6 MHz on either channel, at any clock of the ADC.
+- **At 125 MHz, above the rated speed of the ADC, a sample of channel 1 was 13 counts off** in 2 of 280 captures with both channels on, and in none of 250 at 100 MHz.
+  With Hantek's design there was none in 250 captures at 125 MHz: too few to say that the designs differ.
+- **A fast test signal jumps up and down on the screen**, with AC coupling most of all:
+  its high level is one of the 8 ns clocks of the generator longer in some periods.
+  At 9.615 MHz, 13 clocks, the mean of a capture had one of two values 7.7 counts apart at 0.5 V/div, about as often each.
+  With Hantek's design, at 4 ns, they are 4.1 counts apart, and less than a tenth of the captures had another value than the rest.
+  At 8.929 MHz, 14 clocks, it jumps in a few captures of a hundred, and at 7.8125 MHz, 16 clocks, it stands still.
+
+The numbers are in "Loading the SRAM" in `docs/fpga.md`.
+
 What stands still for long needs no flip-flops on its way: the logic between the bytes of a register and the capture has 40 ns or more, and nextpnr gives its delay as "Max delay".
 Look at that number after a change: it is 8 to 10 ns.
 
