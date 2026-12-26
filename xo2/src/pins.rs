@@ -46,31 +46,15 @@ pub fn trace(d: &Design) {
         }
         if pad.output() {
             if pad.iologic != "NONE" {
-                let at = d.pad_at(&pad.tile);
                 for pin in ["OPOS", "ONEG", "CLK", "LSR"] {
-                    let start = format!("J{pin}{p}_");
-                    for w in &d.driven {
-                        let Wire::At(row, col, name) = w else {
-                            continue;
-                        };
-                        let middle = name
-                            .strip_prefix(&start)
-                            .and_then(|rest| rest.strip_suffix("IOLOGIC"));
-                        if (*row, *col) == at
-                            && middle.is_some_and(|middle| {
-                                middle
-                                    .chars()
-                                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                            })
-                        {
-                            let inverted = pin == "LSR"
-                                && d.is(&pad.tile, &format!("IOLOGIC{p}.LSRMUX"), "INV");
-                            println!(
-                                "       {pin} of the ODDR from {} {}",
-                                d.source(w),
-                                if inverted { "inverted" } else { "" }
-                            );
-                        }
+                    if let Some(w) = d.register_pin(&pad, pin) {
+                        let inverted =
+                            pin == "LSR" && d.is(&pad.tile, &format!("IOLOGIC{p}.LSRMUX"), "INV");
+                        println!(
+                            "       {pin} of the ODDR from {} {}",
+                            d.source(w),
+                            if inverted { "inverted" } else { "" }
+                        );
                     }
                 }
             } else {

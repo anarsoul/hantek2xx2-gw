@@ -90,7 +90,7 @@ The bytes before the `|` came back with those that were sent, the ones after it 
   `nextpnr-oddr.patch` adds `ODDRXE`, for a pad with a place that is always an output, and its clock comes from the global net alone.
   - A small design with it at `PR5A`, `PT9B` and `PR9C` has the settings of the block and of the pad that Hantek's configuration has there, but for the inverted reset at `PR9C`.
     Pads of the other edges were built and decoded too.
-    None of it was run, in `xo2/` or on a device.
+    `xo2` runs these registers, but which half of the clock gets `D0` is a guess there: nothing of it was run on a device.
   - The database has no delays of these blocks: nextpnr takes their setup and hold as 0, and does not tell when the pad changes.
   - The database has one bit for `CLK` and `INV` of `CLKOMUX`, and `tools/xo2unpack.py` prints it as `INV`:
     that does not say that the clock is inverted, in Hantek's configuration neither.

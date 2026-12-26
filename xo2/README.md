@@ -19,6 +19,7 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
   What has a clock (flip-flops, the write of a RAM, the ports of a block RAM, the Wishbone port of the EFB) is kept by the edge of its clock:
   all of an edge take their inputs first, then change what they drive.
   A step is 2 ns, half a period of the fastest clock of the PLL; which output of the PLL a primary clock is, `Design::source` tells.
+  `Oddr` is the register of an output pad for both edges of its clock, as the clocks of the ADC and of the DAC have it in Hantek's configuration.
   `Divided` is CLKOS, whose divider the design can change through the EFB, as `c8 07` does, if it has `PLL_USE_WB` `ENABLED`.
   `Sim::spi`, `Sim::write` and `Sim::read` are the processor's side, a byte at a time through the EFB; `Sim::frame` writes down chosen pads at every change.
   The top of the file lists what is modelled and from where.
@@ -29,6 +30,7 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
   A leaf whose clock is not that of the sink crosses, and `Cdc::taken` says how:
   by a synchronizer (alone on the D of a flip-flop whose output goes to flip-flops of the same clock without logic), alone on a D, or otherwise.
   A flip-flop without a clock, or with nothing on its output, is left out.
+  So are the registers of the pads: what crosses to them is not listed.
   `Cdc::watch` runs the design as the processor does and notes when each flip-flop changes, which names the registers in what `Cdc::print` and `Cdc::about` print.
   `select` is the experiment with the chip select: `Sim::copy` gives chosen flip-flops a copy of a pad, which `transfer` moves a clock after the pad on one edge.
   `divider` shows which register of the EFB the command `c8` writes.

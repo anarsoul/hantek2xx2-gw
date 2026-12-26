@@ -595,6 +595,17 @@ impl Design {
         }
     }
 
+    /// The wire of the pin `pin` of the register block of a pad, as `OPOS`, if something is routed to it.
+    /// The kind of the block, `RIOLOGIC` or another, is in its name: `JOPOSA_RIOLOGIC`.
+    pub fn register_pin(&self, pad: &Pad, pin: &str) -> Option<&Wire> {
+        let at = self.pad_at(&pad.tile);
+        let start = format!("J{pin}{}_", pad.letter);
+        self.driven.iter().find(|w| {
+            matches!(w, Wire::At(row, col, name)
+                if (*row, *col) == at && name.starts_with(&start) && name.ends_with("IOLOGIC"))
+        })
+    }
+
     /// A wire of a pad.
     pub fn pad_wire(&self, tile: &str, name: &str) -> Wire {
         Wire::at(self.pad_at(tile), name)

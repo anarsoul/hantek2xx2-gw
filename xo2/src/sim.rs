@@ -48,10 +48,15 @@
 //!   and that the PLL takes it at once and stays locked, is guessed. A period
 //!   is a whole number of steps, but its high part may be a step shorter than
 //!   the low one. 0, which is 500 MHz, is not modelled and changes nothing.
-//! - A pad as its data and its output enable, which TSMUX may invert. The
-//!   registers in the pads are not modelled: the three pads that have one
-//!   (PR5A, PT9B, PR9C, the clocks of the ADC and of the DAC, each an ODDR
-//!   of two constants) are not among the outputs.
+//! - A pad as its data and its output enable, which TSMUX may invert.
+//! - The register in a pad as an ODDR only, the one kind that Hantek's
+//!   configuration has, for the clocks of the ADC and of the DAC. It takes
+//!   OPOS and ONEG at the rising edge of its clock, and gives OPOS while the
+//!   clock is high and ONEG while it is low. Which of the two comes first is
+//!   guessed, from Lattice's ODDRXE, whose D0 does. The database has one bit
+//!   for the clock and the clock inverted, and it is taken as not inverted.
+//!   LSR, which LSRMUX may invert, holds the output low at once: SRMODE is
+//!   `ASYNC`. The reset of the whole chip, GSR, is not modelled.
 //!
 //! One step is 2 ns, half a period of the 250 MHz clock. `step_registers` runs CLKOS2 alone, for what
 //! takes long and is on that clock only.
@@ -64,7 +69,7 @@
 use std::collections::HashMap;
 
 use crate::blocks::{Ebr, Efb};
-use crate::design::{Design, Wire, kind, position};
+use crate::design::{Design, Pad, Wire, kind, position};
 
 /// The time of a step.
 pub const STEP_NS: u64 = 2;
@@ -242,6 +247,41 @@ pub(crate) struct Out {
     off: u8,
 }
 
+/// The register of an output pad for both edges of its clock.
+struct Oddr {
+    clock: Sig,
+    /// OPOS and ONEG: what goes out while the clock is high and while it is low.
+    /// One that is not routed reads 0.
+    data: [Option<Sig>; 2],
+    reset: Level,
+    /// To the pad.
+    q: Sig,
+    /// What ONEG was at the last rising edge.
+    low: u8,
+}
+
+impl Oddr {
+    /// An edge of the clock, after which it is at `level`.
+    fn edge(&mut self, net: &mut Net, level: u8) {
+        if level == 1 {
+            let [high, low] = self.data.map(|s| s.map_or(0, |s| net.get(s)));
+            self.low = low;
+            net.set(self.q, high);
+        } else {
+            net.set(self.q, self.low);
+        }
+        self.hold(net);
+    }
+
+    /// The reset, which needs no edge.
+    fn hold(&mut self, net: &mut Net) {
+        if net.level(self.reset) {
+            self.low = 0;
+            net.set(self.q, 0);
+        }
+    }
+}
+
 /// The signals, and which cells are to be worked out again.
 struct Net {
     v: Vec<u8>,
@@ -347,6 +387,8 @@ pub struct Sim {
     pub(crate) cells: Vec<Cell>,
     /// Of an edge of a clock, (signal, level after it): what happens on it.
     pub(crate) edges: Vec<((Sig, u8), Vec<Action>)>,
+    /// The registers of the output pads.
+    oddrs: Vec<Oddr>,
     /// What an edge took as it came, for each of its actions.
     taken: Vec<u64>,
     /// The flip-flops with an asynchronous reset: the reset, the output and its value in reset.
@@ -396,6 +438,7 @@ impl Sim {
             },
             cells: Vec::new(),
             edges: Vec::new(),
+            oddrs: Vec::new(),
             taken: Vec::new(),
             resets: Vec::new(),
             mem: Vec::new(),
@@ -533,14 +576,14 @@ impl Sim {
             self.net.v[s as usize] = 1;
             self.pads.insert(pad.name.clone(), s);
         }
-        // The three clock outputs, made by an ODDR from two constants, are left out: see the top of this file.
-        for pad in pads
-            .iter()
-            .filter(|pad| pad.output() && pad.iologic == "NONE")
-        {
+        for pad in pads.iter().filter(|pad| pad.output()) {
             let p = pad.letter;
             let enable = d.pad_wire(&pad.tile, &format!("PADDT{p}_PIO"));
-            let data = self.input(d, d.pad_wire(&pad.tile, &format!("PADDO{p}_PIO")), 0);
+            let data = match pad.iologic.as_str() {
+                "NONE" => self.input(d, d.pad_wire(&pad.tile, &format!("PADDO{p}_PIO")), 0),
+                "IDDR_ODDR" => self.oddr(d, pad)?,
+                other => return Err(format!("{}: its register is {other}", pad.name)),
+            };
             let enable = d.routed(&enable).then(|| self.input(d, enable, 0));
             // The pad drives while its T is low, or high with TSMUX INV.
             let off = if d.is(&pad.tile, &format!("IOLOGIC{p}.TSMUX"), "INV") {
@@ -552,6 +595,41 @@ impl Sim {
                 .insert(pad.name.clone(), Out { data, enable, off });
         }
         Ok(())
+    }
+
+    /// The register of an output pad. Gives its output.
+    fn oddr(&mut self, d: &Design, pad: &Pad) -> Result<Sig, String> {
+        let (name, p) = (&pad.name, pad.letter);
+        if !d.is(&pad.tile, &format!("PIO{p}.DATAMUX_ODDR"), "IOLDO") {
+            return Err(format!("{name}: its register does not go to the pad"));
+        }
+        let mut pin = |pin: &str| {
+            d.register_pin(pad, pin)
+                .map(|w| self.input(d, w.clone(), 0))
+        };
+        let clock = pin("CLK").ok_or(format!("{name}: its register has no clock"))?;
+        let data = ["OPOS", "ONEG"].map(&mut pin);
+        let reset = pin("LSR");
+        let set =
+            |setting: &str, value: &str| d.is(&pad.tile, &format!("IOLOGIC{p}.{setting}"), value);
+        let reset = match reset {
+            _ if !set("LSROMUX", "LSRMUX") => Level::Fixed(false),
+            None => Level::Fixed(set("LSRMUX", "INV")),
+            Some(_) if !set("SRMODE", "ASYNC") => {
+                return Err(format!("{name}: the reset of its register is not ASYNC"));
+            }
+            Some(s) if set("LSRMUX", "INV") => Level::Not(s),
+            Some(s) => Level::Is(s),
+        };
+        let q = self.out(d.pad_wire(&pad.tile, &format!("IOLDO{p}_PIO")));
+        self.oddrs.push(Oddr {
+            clock,
+            data,
+            reset,
+            q,
+            low: 0,
+        });
+        Ok(q)
     }
 
     fn lut(
@@ -949,6 +1027,7 @@ impl Sim {
             *last = (1 << (self.cells.len() % 64)) - 1;
         }
         self.clocks = self.edges.iter().map(|((clock, _), _)| *clock).collect();
+        self.clocks.extend(self.oddrs.iter().map(|oddr| oddr.clock));
         self.clocks.sort_unstable();
         self.clocks.dedup();
         Ok(())
@@ -1019,6 +1098,9 @@ impl Sim {
             if !moved {
                 break;
             }
+        }
+        for oddr in &mut self.oddrs {
+            oddr.hold(&mut self.net);
         }
     }
 
@@ -1152,6 +1234,10 @@ impl Sim {
                 let now = self.net.get(c);
                 if now != self.last[n] {
                     self.last[n] = now;
+                    // Before the flip-flops, which may drive what these take.
+                    for oddr in self.oddrs.iter_mut().filter(|oddr| oddr.clock == c) {
+                        oddr.edge(&mut self.net, now);
+                    }
                     fired.extend(self.edges.iter().position(|(edge, _)| *edge == (c, now)));
                 }
             }
@@ -1458,5 +1544,59 @@ mod tests {
         assert_eq!(rises(114, &[(3, 49), (57, 3)]), [2, 6, 56, 106, 110, 114]);
         // 500 MHz is left out.
         assert_eq!(rises(11, &[(3, 0)]), [2, 6, 10]);
+    }
+
+    /// What an ODDR gives after each edge of its clock, with OPOS, ONEG and the reset set before it.
+    #[test]
+    fn oddr() {
+        const CLOCK: Sig = 1;
+        const Q: Sig = 5;
+        let mut net = Net {
+            v: vec![1, 0, 0, 0, 0, 0],
+            readers: vec![Vec::new(); 6],
+            dirty: Vec::new(),
+        };
+        let mut oddr = Oddr {
+            clock: CLOCK,
+            data: [Some(2), Some(3)],
+            reset: Level::Is(4),
+            q: Q,
+            low: 0,
+        };
+        // The level after the edge, OPOS, ONEG, the reset, the output.
+        for (n, [level, opos, oneg, reset, want]) in [
+            [1, 1, 0, 0, 1],
+            [0, 1, 0, 0, 0],
+            [1, 0, 1, 0, 0],
+            [0, 0, 1, 0, 1],
+            // Changed while the clock is high: both are from the rising edge.
+            [1, 1, 0, 0, 1],
+            [0, 0, 1, 0, 0],
+            // Held low, and after it from the next rising edge on.
+            [1, 1, 1, 1, 0],
+            [0, 1, 1, 0, 0],
+            [1, 1, 1, 0, 1],
+            [0, 1, 1, 0, 1],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (s, value) in [(2, opos), (3, oneg), (4, reset)] {
+                net.set(s, value);
+            }
+            oddr.edge(&mut net, level);
+            assert_eq!(net.get(Q), want, "edge {n}");
+        }
+        // The reset needs no edge.
+        net.set(4, 1);
+        oddr.hold(&mut net);
+        assert_eq!(net.get(Q), 0);
+        // Pins that are not routed read 0.
+        net.set(4, 0);
+        oddr.data = [None, Some(3)];
+        oddr.edge(&mut net, 1);
+        assert_eq!(net.get(Q), 0);
+        oddr.edge(&mut net, 0);
+        assert_eq!(net.get(Q), 1);
     }
 }

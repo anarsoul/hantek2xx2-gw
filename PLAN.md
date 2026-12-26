@@ -30,18 +30,15 @@ What is there already:
   The clock comes from the global net, and `LSR` holds the output low.
   `OPOS` and `ONEG` are constants: 0 and 1 for `PR5A`, 1 and 0 for the other two.
   The database cannot tell whether the clock of the block is inverted.
-
-### 1. The simulation
-
-- `xo2/src/sim.rs` models the ODDR: two values, one for each half of the clock, and the reset.
+- `xo2` runs the ODDR: the top of `xo2/src/sim.rs`.
   Which of `OPOS` and `ONEG` is out while the clock is high is **[G]** until it was seen on a device.
-- The three clocks of Hantek's design are then among the outputs: `trace`, `cdc --all` and `select` stay as they are, and `sim` changes by these alone.
-- `xo2 third` checks both clocks as now: half a period apart, low while a half is not used, and turned by the bits 0 and 2 of register `16`.
+  A trial of the step below, with one seed and in `xo2` only, passed the checks of `xo2 third` as they are.
 
-### 2. The third design
+### 1. The third design
 
 - `PR5A` and `PT9B` get an `ODDRXE` each in place of the LUT.
   `D0` and `D1` are the bit of register `16` and its inverse, so both edges can still be chosen, and `RST` stops the clock.
+  `gateware/test.sh` reads `gateware/oddrxe.v` with `read_verilog -lib`, see the top of that file.
 - The clock of the DAC stays as it is: its edge would move against the codes, and there is no 2D model here to see it.
   It is a step of its own, after somebody has seen the generator work.
 - Register `05` gets another fourth byte, so that the firmware can tell the rule for the edges of this design from that of the one before.
@@ -49,7 +46,7 @@ What is there already:
 - `gateware/test.sh` with 30 seeds;
   choose the seed for a scope by the clocks and by how far the bits of a half are apart, and write it to `gateware/third.sha256`.
 
-### 3. On a scope
+### 2. On a scope
 
 Only the user loads it, into the SRAM of the 2C72, over the SPI port.
 The firmware has to know the new version first: `gateware::THIRD` and `gateware::clock_edges` in hantek2xx2-fw.
@@ -59,7 +56,7 @@ The firmware has to know the new version first: `gateware::THIRD` and `gateware:
 - Then the rule for `clock_edges`.
   If one setting is right at every clock the rule can go; if at some clock none is right, take the data at another moment, or go back to the LUTs.
 
-### 4. After it
+### 3. After it
 
 - Write what was found to `gateware/README.md`, `gateware/RELEASE.md`, `xo2/README.md` and `docs/fpga.md` of hantek2xx2-fw, and take this section out.
 - Send the patch to the authors of nextpnr after that of the EFB.
