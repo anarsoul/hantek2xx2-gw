@@ -1,0 +1,193 @@
+diff --git a/himbaechel/uarch/machxo2/bitstream.cc b/himbaechel/uarch/machxo2/bitstream.cc
+index ab2364f..c99d51e 100644
+--- a/himbaechel/uarch/machxo2/bitstream.cc
++++ b/himbaechel/uarch/machxo2/bitstream.cc
+@@ -479,6 +479,25 @@ struct MachXO2Bitgen
+             !is_referenced(ioType_from_str(iotype)) && ci->attrs.count(id_HYSTERESIS)) {
+             cc.tiles[pic_tile].add_enum(pio + ".HYSTERESIS", str_or_default(ci->attrs, id_HYSTERESIS, "SMALL"));
+         }
++
++        std::string datamux_oddr = str_or_default(ci->params, id_DATAMUX_ODDR, "PADDO");
++        if (datamux_oddr != "PADDO")
++            cc.tiles[pic_tile].add_enum(pio + ".DATAMUX_ODDR", datamux_oddr);
++    }
++
++    void write_iologic(CellInfo *ci)
++    {
++        // Only ODDRXE is packed into it. The input side gets the same clock and reset, as Diamond does.
++        std::string pic_tile = get_pic_tile(ci->bel);
++        std::string prim = std::string("IOLOGIC") + "ABCD"[ctx->getBelLocation(ci->bel).z - 4];
++        std::string lsrmux = ci->getPort(id_LSR) != nullptr ? "LSRMUX" : "0";
++        cc.tiles[pic_tile].add_enum(prim + ".MODE", "IDDR_ODDR");
++        // The database has the same bit for CLK and for INV
++        cc.tiles[pic_tile].add_enum(prim + ".CLKIMUX", "CLK");
++        cc.tiles[pic_tile].add_enum(prim + ".CLKOMUX", "CLK");
++        cc.tiles[pic_tile].add_enum(prim + ".LSRIMUX", lsrmux);
++        cc.tiles[pic_tile].add_enum(prim + ".LSROMUX", lsrmux);
++        cc.tiles[pic_tile].add_enum(prim + ".GSR", str_or_default(ci->params, id_GSR, "ENABLED"));
+     }
+ 
+     void write_dcc(CellInfo *ci)
+@@ -748,6 +767,8 @@ struct MachXO2Bitgen
+                 cc.tiles[tname].add_word("SLICEC.K1.INIT", std::vector<bool>(16, false));
+             } else if (ci->type == id_TRELLIS_IO) {
+                 write_io(ci);
++            } else if (is_iologic_type(ci->type)) {
++                write_iologic(ci);
+             } else if (ci->type == id_OSCH) {
+                 std::string freq = str_or_default(ci->params, id_NOM_FREQ, "2.08");
+                 cc.tiles[uarch->get_tile_by_type("CFG1")].add_enum("OSCH.MODE", "OSCH");
+diff --git a/himbaechel/uarch/machxo2/constids.inc b/himbaechel/uarch/machxo2/constids.inc
+index 7814107..72509bd 100644
+--- a/himbaechel/uarch/machxo2/constids.inc
++++ b/himbaechel/uarch/machxo2/constids.inc
+@@ -701,3 +701,6 @@ X(SLEWRATE)
+ 
+ X(TRELLIS_COMB_CARRY0)
+ X(TRELLIS_COMB_CARRY1)
++
++X(ODDRXE)
++X(SCLK)
+diff --git a/himbaechel/uarch/machxo2/machxo2.cc b/himbaechel/uarch/machxo2/machxo2.cc
+index c7b9984..29e8459 100644
+--- a/himbaechel/uarch/machxo2/machxo2.cc
++++ b/himbaechel/uarch/machxo2/machxo2.cc
+@@ -413,6 +413,15 @@ TimingPortClass MachXO2Impl::getPortTimingClass(const CellInfo *cell, IdString p
+         if (port == id_O)
+             return TMG_STARTPOINT;
+         return TMG_IGNORE;
++    } else if (is_iologic_type(cell->type)) {
++        if (port == id_CLK)
++            return TMG_CLOCK_INPUT;
++        if (port.in(id_OPOS, id_ONEG, id_LSR)) {
++            // The timing database has no setup and hold times for these, they are taken as 0
++            clockInfoCount = 1;
++            return TMG_REGISTER_INPUT;
++        }
++        return TMG_IGNORE;
+     } else if (cell->type == id_DCCA) {
+         if (port == id_CLKI)
+             return TMG_COMB_INPUT;
+@@ -465,7 +474,10 @@ TimingClockingInfo MachXO2Impl::getPortClockingInfo(const CellInfo *cell, IdStri
+     info.setup = DelayPair(0);
+     info.hold = DelayPair(0);
+     info.clockToQ = DelayQuad(0);
+-    if (cell->type == id_TRELLIS_COMB) {
++    if (is_iologic_type(cell->type)) {
++        info.edge = RISING_EDGE;
++        info.clock_port = id_CLK;
++    } else if (cell->type == id_TRELLIS_COMB) {
+         if (port.in(id_WD, id_WAD0, id_WAD1, id_WAD2, id_WAD3, id_WRE)) {
+             if (port == id_WD)
+                 port = id_WD0;
+diff --git a/himbaechel/uarch/machxo2/machxo2.h b/himbaechel/uarch/machxo2/machxo2.h
+index 5e9873f..7271d77 100644
+--- a/himbaechel/uarch/machxo2/machxo2.h
++++ b/himbaechel/uarch/machxo2/machxo2.h
+@@ -92,6 +92,12 @@ struct MachXO2CellInfo
+     } multInfo;
+ };
+ 
++// The I/O logic bels are of different types, by the edge of the chip and by the pad they belong to
++inline bool is_iologic_type(IdString type)
++{
++    return type.in(id_IOLOGIC, id_BIOLOGIC, id_BSIOLOGIC, id_TIOLOGIC, id_TSIOLOGIC, id_RIOLOGIC);
++}
++
+ struct DelayKey
+ {
+     IdString celltype, from, to;
+diff --git a/himbaechel/uarch/machxo2/pack.cc b/himbaechel/uarch/machxo2/pack.cc
+index 543bb5a..e90006d 100644
+--- a/himbaechel/uarch/machxo2/pack.cc
++++ b/himbaechel/uarch/machxo2/pack.cc
+@@ -66,6 +66,7 @@ class MachXO2Packer
+     bool is_top_port(PortRef &port);
+     bool drives_top_port(NetInfo *net, PortRef &tp);
+     void pack_io();
++    void pack_iologic();
+     void prepack_checks();
+     void autocreate_empty_port(CellInfo *cell, IdString port);
+     void pack_ebr();
+@@ -652,6 +653,64 @@ void MachXO2Packer::pack_io()
+     flush_cells();
+ }
+ 
++// Pack ODDRXE primitives into the I/O logic bel of the output pad that they drive
++void MachXO2Packer::pack_iologic()
++{
++    for (auto &cell : ctx->cells) {
++        CellInfo *ci = cell.second.get();
++        if (ci->type != id_ODDRXE)
++            continue;
++
++        NetInfo *q = ci->getPort(id_Q);
++        CellInfo *pio = (q == nullptr) ? nullptr : net_only_drives(ctx, q, is_trellis_io, id_I, true);
++        if (pio == nullptr)
++            log_error("ODDRXE '%s' Q output must be connected only to a top level output\n", ci->name.c_str(ctx));
++        if (str_or_default(pio->params, id_DIR, "INPUT") != "OUTPUT" || pio->getPort(id_T) != nullptr)
++            log_error("ODDRXE '%s' drives '%s', but is only supported for pads that are always outputs\n",
++                      ci->name.c_str(ctx), pio->name.c_str(ctx));
++        BelId pio_bel = get_bel_attr(pio);
++        if (pio_bel == BelId())
++            log_error("ODDRXE '%s' drives '%s', which must be constrained to a pin\n", ci->name.c_str(ctx),
++                      pio->name.c_str(ctx));
++        if (ci->getPort(id_SCLK) == nullptr)
++            log_error("ODDRXE '%s' has no clock\n", ci->name.c_str(ctx));
++
++        // The I/O logic of a pad is 4 above it
++        Loc loc = ctx->getBelLocation(pio_bel);
++        loc.z += 4;
++        BelId iol_bel = ctx->getBelByLocation(loc);
++        NPNR_ASSERT(iol_bel != BelId() && is_iologic_type(ctx->getBelType(iol_bel)));
++
++        auto iol = std::make_unique<CellInfo>(ctx, ctx->idf("%s$IOL", ci->name.c_str(ctx)), ctx->getBelType(iol_bel));
++        for (auto port : {id_OPOS, id_ONEG, id_CLK, id_LSR})
++            iol->addInput(port);
++        iol->addOutput(id_IOLDO);
++        for (auto &attr : ci->attrs)
++            iol->attrs[attr.first] = attr.second;
++        iol->attrs[id_BEL] = ctx->getBelName(iol_bel).str(ctx);
++        iol->params[id_GSR] = str_or_default(ci->params, id_GSR, "ENABLED");
++        log_info("packing ODDRXE '%s' into Bel '%s'.\n", ci->name.c_str(ctx), ctx->nameOfBel(iol_bel));
++
++        // A reset that is always off is the default of the multiplexer
++        NetInfo *rst = ci->getPort(id_RST);
++        if (rst != nullptr && rst->driver.cell != nullptr && rst->driver.cell->type.in(id_GND, ctx->id("VLO")))
++            ci->disconnectPort(id_RST);
++
++        ci->movePortTo(id_D0, iol.get(), id_OPOS);
++        ci->movePortTo(id_D1, iol.get(), id_ONEG);
++        ci->movePortTo(id_SCLK, iol.get(), id_CLK);
++        ci->movePortTo(id_RST, iol.get(), id_LSR);
++        ci->movePortTo(id_Q, iol.get(), id_IOLDO);
++        autocreate_empty_port(pio, id_IOLDO);
++        pio->movePortTo(id_I, pio, id_IOLDO);
++        pio->params[id_DATAMUX_ODDR] = std::string("IOLDO");
++
++        packed_cells.insert(ci->name);
++        new_cells.push_back(std::move(iol));
++    }
++    flush_cells();
++}
++
+ // Create a feed in to the carry chain
+ CellInfo *MachXO2Packer::make_carry_feed_in(NetInfo *carry, PortRef chain_in)
+ {
+@@ -1617,6 +1676,8 @@ void MachXO2Packer::promote_globals()
+                 clk_count++;
+             if (usr.cell->type == id_DP8KC && usr.port.in(id_CLKA, id_CLKB))
+                 clk_count++;
++            if (is_iologic_type(usr.cell->type) && usr.port == id_CLK)
++                clk_count++;
+         }
+         if (clk_count > 0)
+             clk_fanout.emplace_back(clk_count, ni->name);
+@@ -1661,6 +1722,7 @@ void MachXO2Packer::pack()
+     prepack_checks();
+     print_logic_usage();
+     pack_io();
++    pack_iologic();
+     pack_ebr();
+     pack_misc();
+     pack_constants();

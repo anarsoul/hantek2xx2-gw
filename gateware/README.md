@@ -17,7 +17,11 @@ Started on 2026-12-23.
 - `board.v`: the input stages, the offsets and the test signal of the third design.
 - `spi.v`: the EFB with its SPI slave and the framing of the registers, used by all four, and for the third the divider of CLKOS, `c8 07`.
 - `nextpnr-efb.patch`: what nextpnr lacks for the EFB, see below.
-- `tools.sh`: builds yosys, nextpnr with that patch, and prjtrellis with its database, from the sources of fixed versions, see "Building it".
+- `nextpnr-oddr.patch`: what nextpnr lacks for `ODDRXE`, the register of an output pad for both edges of the clock, see below.
+  It is applied after the other one.
+- `oddrxe.v`: that primitive as a black box, as yosys has none for the MachXO2.
+  No design uses it yet.
+- `tools.sh`: builds yosys, nextpnr with these patches, and prjtrellis with its database, from the sources of fixed versions, see "Building it".
 - `test.sh`: builds the four designs with the seeds that it is given and checks each result, see "Checking it".
 
 ## Building it
@@ -30,7 +34,7 @@ builds the designs and checks them, see "Checking it".
 **The versions of the tools are fixed there**: with yosys 0.72 in place of 0.66 the netlist is another one, and with it what a seed gives.
 With the tools of `tools.sh` the third design with the seed 16 is the bitstream that was loaded into a 2C72, to the byte.
 
-By hand it is yosys, nextpnr-himbaechel with the patch, and `ecppack` of prjtrellis with a database that has the MachXO2 (`--db`):
+By hand it is yosys, nextpnr-himbaechel with the patches, and `ecppack` of prjtrellis with a database that has the MachXO2 (`--db`):
 
     yosys -q -p "synth_lattice -family xo2 -top top -json trial.json" spi.v trial.v
     nextpnr-himbaechel --device LCMXO2-1200HC-4TG100C --json trial.json \
@@ -81,6 +85,15 @@ The bytes before the `|` came back with those that were sent, the ones after it 
   `nextpnr-efb.patch` adds both, four lines.
   The EFB has no bits of its own in the configuration: its pins are fixed connections, and Hantek's configuration has none for it either. yosys has no `EFB` for the MachXO2:
   `trial.v` declares it as a black box, with the names of the pins that nextpnr has.
+- **nextpnr does not know the registers of the pads.**
+  Its database has their blocks, `IOLOGIC`, but the code puts nothing into them.
+  `nextpnr-oddr.patch` adds `ODDRXE`, for a pad with a place that is always an output, and its clock comes from the global net alone.
+  - A small design with it at `PR5A`, `PT9B` and `PR9C` has the settings of the block and of the pad that Hantek's configuration has there, but for the inverted reset at `PR9C`.
+    Pads of the other edges were built and decoded too.
+    None of it was run, in `xo2/` or on a device.
+  - The database has no delays of these blocks: nextpnr takes their setup and hold as 0, and does not tell when the pad changes.
+  - The database has one bit for `CLK` and `INV` of `CLKOMUX`, and `tools/xo2unpack.py` prints it as `INV`:
+    that does not say that the clock is inverted, in Hantek's configuration neither.
 - **The SPI of the EFB has to be turned on by the design.**
   Hantek's stream has a command `72` that prjtrellis does not know, with the start values of the registers `54` to `5d` of the EFB, `80` in `55` among them ("Decoding the configuration" in `docs/fpga.md`).
   `ecppack` does not write it.

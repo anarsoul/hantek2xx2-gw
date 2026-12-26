@@ -8,7 +8,7 @@
 #
 # DB is the database of prjtrellis with the MachXO2; the seed is 1 if none
 # is given. The programs are yosys and ecppack, and nextpnr-himbaechel with
-# gateware/nextpnr-efb.patch: NEXTPNR names it if it is not in the PATH,
+# the patches of gateware/, as gateware/tools.sh builds it: NEXTPNR names it if it is not in the PATH,
 # and CHIPDB its file chipdb-LCMXO2-1200.bin if it does not find that.
 # DESIGNS names the designs, "trial first second third" if it is not set, and
 # JOBS how many builds run at a time, 4 if it is not set.

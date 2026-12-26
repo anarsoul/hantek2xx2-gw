@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the programs that gateware/test.sh needs, from the sources of fixed
 # versions: yosys, prjtrellis with its database, and nextpnr with
-# gateware/nextpnr-efb.patch and the part of its database for this FPGA.
+# gateware/nextpnr-efb.patch and gateware/nextpnr-oddr.patch, and the part of its
+# database for this FPGA.
 # With other versions the same design and seed give another bitstream, whose
 # clocks and delays are to be looked at again.
 #
@@ -84,11 +85,11 @@ if ! there prjtrellis "$prjtrellis"; then
 fi
 
 # Its database is made of that of prjtrellis.
-patched="$nextpnr $prjtrellis $(sha256sum < "$here/nextpnr-efb.patch")"
+patched="$nextpnr $prjtrellis $(cat "$here/nextpnr-efb.patch" "$here/nextpnr-oddr.patch" | sha256sum)"
 if ! there nextpnr "$patched"; then
-    echo "nextpnr $nextpnr with nextpnr-efb.patch"
+    echo "nextpnr $nextpnr with nextpnr-efb.patch and nextpnr-oddr.patch"
     fetch nextpnr "$src/nextpnr" "$nextpnr"
-    git -C "$src/nextpnr" apply "$here/nextpnr-efb.patch"
+    git -C "$src/nextpnr" apply "$here/nextpnr-efb.patch" "$here/nextpnr-oddr.patch"
     { cmake -S "$src/nextpnr" -B "$src/build" -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$prefix" -DARCH=himbaechel -DHIMBAECHEL_UARCH=machxo2 \
         -DHIMBAECHEL_MACHXO2_DEVICES=LCMXO2-1200 -DTRELLIS_INSTALL_PREFIX="$prefix" \

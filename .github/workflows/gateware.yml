@@ -63,7 +63,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: target/tools
-          key: tools-ubuntu-24.04-${{ hashFiles('gateware/tools.sh', 'gateware/nextpnr-efb.patch') }}
+          key: tools-ubuntu-24.04-${{ hashFiles('gateware/tools.sh', 'gateware/nextpnr-*.patch') }}
 
       - name: Build the tools
         if: steps.tools.outputs.cache-hit != 'true'
