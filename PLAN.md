@@ -4,9 +4,8 @@ In this order.
 
 - Send the patch of nextpnr, `gateware/nextpnr-efb.patch`, to its authors.
 - Bring the clocks of the ADC out through the registers of their pads, with `gateware/nextpnr-oddr.patch`: "The registers of the pads" below.
-- Finish the generator of `gateware/third.v`: "The third design" in [gateware/README.md](gateware/README.md).
-  - On a 2C72 the test signal, bit 0 of the table, is right: the DAC needs a 2D model.
-    Somebody else with one has to try it, by `docs/generator-test.md` of hantek2xx2-fw.
+- Have the generator of `gateware/third.v` tried on a 2D72, by `docs/generator-test.md` of hantek2xx2-fw.
+  It works on a 2D42, its DAC with it (2026-12-26): "Loading the SRAM" in `docs/fpga.md`.
 - Load `gateware/first.v` into the SRAM over JTAG: "Loading the first design over JTAG" in [gateware/README.md](gateware/README.md).
   Write down what was seen there and in `docs/jtag.md`.
 
@@ -40,7 +39,7 @@ What is there already:
   `D0` and `D1` are the bit of register `16` and its inverse, so both edges can still be chosen, and `RST` stops the clock.
   `gateware/test.sh` reads `gateware/oddrxe.v` with `read_verilog -lib`, see the top of that file.
 - The clock of the DAC stays as it is: its edge would move against the codes, and there is no 2D model here to see it.
-  It is a step of its own, after somebody has seen the generator work.
+  It is a step of its own, for somebody with a 2D model to try: with the LUT the generator works on a 2D42.
 - Register `05` gets another fourth byte, so that the firmware can tell the rule for the edges of this design from that of the one before.
 - `tools/adcdelay.py` no longer finds the LUTs: it prints the delays of the data, and says that those of the clocks are not known.
 - `gateware/test.sh` with 30 seeds;
