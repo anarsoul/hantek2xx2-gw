@@ -20,7 +20,7 @@ Started on 2026-12-23.
 - `nextpnr-oddr.patch`: what nextpnr lacks for `ODDRXE`, the register of an output pad for both edges of the clock, see below.
   It is applied after the other one.
 - `oddrxe.v`: that primitive as a black box, as yosys has none for the MachXO2.
-  No design uses it yet.
+  Only the third design of the branch `oddr` uses it.
 - `tools.sh`: builds yosys, nextpnr with these patches, and prjtrellis with its database, from the sources of fixed versions, see "Building it".
 - `test.sh`: builds the four designs with the seeds that it is given and checks each result, see "Checking it".
 
@@ -90,7 +90,8 @@ The bytes before the `|` came back with those that were sent, the ones after it 
   `nextpnr-oddr.patch` adds `ODDRXE`, for a pad with a place that is always an output, and its clock comes from the global net alone.
   - A small design with it at `PR5A`, `PT9B` and `PR9C` has the settings of the block and of the pad that Hantek's configuration has there, but for the inverted reset at `PR9C`.
     Pads of the other edges were built and decoded too.
-    `xo2` runs these registers, but which half of the clock gets `D0` is a guess there: nothing of it was run on a device.
+    `xo2` runs these registers, but which half of the clock gets `D0` is a guess there.
+    On a 2C72 the third design works with them, see "On a scope" in "The third design".
   - The database has no delays of these blocks: nextpnr takes their setup and hold as 0, and does not tell when the pad changes.
   - The database has one bit for `CLK` and `INV` of `CLKOMUX`, and `tools/xo2unpack.py` prints it as `INV`:
     that does not say that the clock is inverted, in Hantek's configuration neither.
@@ -365,6 +366,24 @@ The firmware went on with it, and it measured as Hantek's design did just before
   The firmware writes 0 at 125 MHz and 5 at every slower clock, and no wrong code was seen after that.
   Keep the edges in mind after a change of the seed or of the places of the LUTs of these clocks:
   `tools/check-third.py` of hantek2xx2-fw looks for wrong codes at every clock.
+
+**The clocks of the ADC from the registers of their pads**, as in Hantek's design, were tried and are not better than the LUTs.
+It is the branch `oddr`, with the seed 65, on the same 2C72 (2026-12-26).
+Both were tried with the pads of these clocks as Hantek's have them too, `DRIVE=24 SLEWRATE=FAST`: `third.lpf` sets nothing, which is `DRIVE` 8 and `SLOW`.
+How far the halves are off half a period, in ns, on CH1 and CH2, with the edges that the firmware takes, each number the mean of 4 medians of 12 captures:
+
+| Clock of the ADC | LUTs, one median | LUTs, fast pads | Registers | Registers, fast pads |
+| --- | --- | --- | --- | --- |
+| 125 MHz, as they are | -0.30, +0.04 | +0.10, +0.07 | -0.07, 0.00 | +0.13, 0.00 |
+| 100 MHz, inverted | +0.42, -0.02 | +0.41, +0.09 | +0.56, +0.21 | +0.57, +0.26 |
+| 71.4 MHz, inverted | +0.12, +0.08 | +0.14, +0.08 | +0.25, +0.22 | +0.32, +0.28 |
+| 38.5 MHz, inverted | +0.06, +0.09 | +0.09, +0.14 | +0.25, +0.32 | +0.29, +0.34 |
+
+- The wrong codes are in the same place with all four: at 100 MHz with the clocks as they are, on both channels, and nowhere else.
+  There were 3500 to 3800 in 60 captures of a channel, and 1800 to 2100 with the registers and the fast pads.
+  So the way of the clock out of the FPGA is not most of the 10 ns, and one setting of register `16` is right at every clock with none of them.
+- The seed 65 has other ways for the data than the seed 16, so not all of the difference has to be from the registers.
+- With `main` as it is nothing is lost: the LUTs, the seed 16, and the pads as they were.
 
 What stands still for long needs no flip-flops on its way: the logic between the bytes of a register and the capture has 40 ns or more, and nextpnr gives its delay as "Max delay".
 Look at that number after a change: it is 8 to 10 ns.
