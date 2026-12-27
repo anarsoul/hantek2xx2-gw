@@ -40,7 +40,7 @@ Putting one back on an erased FPGA was never tried: treat an erase as the end of
   - Only the user loads a scope, or says so for that one load.
 - `0e 01` erases the SRAM, `0e 04` the configuration flash, `0e 08` the UFM with the calibration of the factory, and `0e 02` the feature row:
   they differ in a bit.
-  What was found about loading the SRAM is in `gateware/README.md`; over SPI the firmware does it with its feature `fpga-load`.
+  What was found about loading the SRAM is in `gateware/README.md`; over SPI the firmware does it with its setting `Open gateware`.
 - Keep `SLAVE_SPI_PORT` `ENABLE` in every design: without it the port does not answer after the design is loaded.
 - **The registers `70` to `75` of the EFB are its port to the same flash [G]**, by Lattice's map, and a design reaches them over Wishbone, without PB4.
   Give the Wishbone master of a gateware its addresses as constants, those of the SPI slave (`54` to `5d`) and of what else it needs, and never an address that comes over the SPI.
@@ -80,8 +80,9 @@ Putting one back on an erased FPGA was never tried: treat an erase as the end of
 - Mark what is guessed with **[G]**, and what is read from a configuration or a program with **[C]** where it matters.
   Nothing was seen on a device unless the text says "seen on a device"; say in commit messages whether something was run on one or only in `xo2/`.
 - Keep the documents in step with the code, in the same commit as the change:
-  - [README.md](README.md) when a program or a design is added or removed.
-  - [gateware/README.md](gateware/README.md) when the build, the check or what the trial does changes, or something is found out about the tools.
+  - [README.md](README.md) when a program or a design is added, removed or does something else, when a scope is tried, and when a release or the way to load it changes.
+    Read its "State" again as a whole and correct what is no longer true, do not only add to it.
+  - [gateware/README.md](gateware/README.md) when the build, the check or what a design does changes, something is seen on a scope, or something is found out about the tools.
   - [xo2/README.md](xo2/README.md) when a module or a command of `xo2` is added or changes what it does; its `--help` is in `xo2/src/main.rs`.
   - The top of `xo2/src/sim.rs` when something more is modelled, or differently.
 - Comments refer to the documents by file and section name, those of hantek2xx2-fw too: keep the references in step when either side moves.

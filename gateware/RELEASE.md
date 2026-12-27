@@ -1,5 +1,6 @@
 `third.bit` is the gateware for the FPGA of the Hantek 2C42, 2C72, 2D42 and 2D72, an acquisition and a signal generator in place of Hantek's design, for the firmware [hantek2xx2-fw](https://github.com/anarsoul/hantek2xx2-fw).
-The firmware takes it from here when it is built with its feature `fpga-load`, and checks its SHA-256.
+Every build of the firmware has a copy of a release in it, whose SHA-256 its CI checks, but does not use it by default:
+it loads it each time the scope is turned on if its setting `Open gateware` is `On`.
 
 - **It is for the SRAM of the FPGA only**, where it is until the power is turned off.
   Written to the flash it takes the place of Hantek's design, and an erase there can take the factory calibration with it.

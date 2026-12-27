@@ -2,7 +2,8 @@
 
 What it takes to write a configuration for the FPGA of the scope in place of Hantek's.
 Started on 2026-12-23.
-`first.v` was loaded into the SRAM of a 2C72, by hantek2xx2-fw; the trial into none, and no program in this repository writes the FPGA.
+`first.v`, `second.v` and `third.v` were loaded into the SRAM of a 2C72, by hantek2xx2-fw, and `third.v` into that of a 2D42 too;
+the trial into none, and no program in this repository writes the FPGA.
 
 ## What is here
 
@@ -457,7 +458,8 @@ If the load fails, turn the scope off and on before anything else is tried.
 
 ## Loading it over the SPI port
 
-Done on a 2C72 on 2026-12-24, by hantek2xx2-fw with its feature `fpga-load`: "Loading the SRAM" in `docs/fpga.md` has the steps to try it.
+Done on a 2C72 on 2026-12-24, by hantek2xx2-fw, which now does it at start with its setting `Open gateware`:
+"Loading the SRAM" in `docs/fpga.md` has the steps to try it.
 Its `build.rs` takes no bitstream with a command that is not one of those that `ecppack` writes for the SRAM.
 It sends four bytes of `c6`.
 The steps are those below, and the file has to be whole: without the texts before the preamble DONE stayed 0, with the error 5, "aborted".
