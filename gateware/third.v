@@ -48,10 +48,10 @@ module top(input clk25, input cs, input [7:0] adc1, input [7:0] adc2,
   // clk250, clk125 and clk have nothing to do with the divider. `sampling`, CLKOS, is 125 MHz until it is
   // written: nextpnr checks it for that, and it is never faster. Take whatever goes between it and the
   // others as going between clocks that have nothing to do with each other.
-  wire clk250, sampling, clk, clk125;
+  wire clk250, sampling, clk, clk125, lock, settled;
   EHXPLLJ #(.CLKI_DIV(1), .CLKFB_DIV(10), .CLKOP_DIV(2), .CLKOS_DIV(4), .CLKOS2_DIV(8), .CLKOS3_DIV(4),
     .CLKOP_CPHASE(1), .CLKOS_CPHASE(3), .CLKOS2_CPHASE(7), .CLKOS3_CPHASE(3), .FEEDBK_PATH("CLKOP"), .PLL_USE_WB("ENABLED"))
-    pll(.CLKI(clk25), .CLKFB(clk250), .CLKOP(clk250), .CLKOS(sampling), .CLKOS2(clk), .CLKOS3(clk125),
+    pll(.CLKI(clk25), .CLKFB(clk250), .CLKOP(clk250), .CLKOS(sampling), .CLKOS2(clk), .CLKOS3(clk125), .LOCK(lock),
     .RST(1'b0), .STDBY(1'b0), .PHASESEL0(1'b0), .PHASESEL1(1'b0), .PHASEDIR(1'b0), .PHASESTEP(1'b0), .LOADREG(1'b0),
     .PLLWAKESYNC(1'b0), .RESETM(1'b0), .RESETC(1'b0), .RESETD(1'b0), .ENCLKOP(1'b1), .ENCLKOS(1'b1), .ENCLKOS2(1'b1), .ENCLKOS3(1'b1));
 
@@ -91,6 +91,9 @@ module top(input clk25, input cs, input [7:0] adc1, input [7:0] adc2,
   // 65536 clocks, 1.05 ms: the measure of time for the coils and for the wait of an auto sweep.
   reg [15:0] beat = 0; reg beats = 0;
   always @(posedge clk) begin beat <= beat + 1; beats <= &beat; end
+  // The registers answer once the PLL was locked for one whole period of 131 us, so 0.13 to 0.26 ms after LOCK.
+  reg half = 0; always @(posedge clk) half <= beat[13];
+  settled waits_for_pll(.clk(clk), .lock(lock), .tick(half != beat[13]), .ready(settled));
 
   stages stages(.clk(clk), .t(beat[12:0]), .beats(beats), .wrote({last && number == 5'h01, last && number == 5'h00}),
     .word(word[7:0]), .sel({stage2_sel, stage1_sel}), .sck({stage2_clk, stage1_clk}),
@@ -209,6 +212,6 @@ module top(input clk25, input cs, input [7:0] adc1, input [7:0] adc2,
       {8'h05, 4'd8}: answer <= 8'hf3;
       default: answer <= register == 0 ? status : 8'h00;
     endcase
-  spi_registers #(.DIVIDER(1)) spi(.clk(clk), .cs(cs), .n(n), .rx(rx), .register(register), .at(at), .put(put),
+  spi_registers #(.DIVIDER(1)) spi(.clk(clk), .cs(cs), .ready(settled), .n(n), .rx(rx), .register(register), .at(at), .put(put),
     .idle(idle), .fetch(fetch), .fills(fills), .taken(taken), .answer(answer));
 endmodule

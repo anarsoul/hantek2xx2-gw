@@ -1,6 +1,7 @@
 //! `xo2 third`: whether the third gateware for a scope, `gateware/third.v`, does what it does so far:
 //! the clock of the capture by `c8 07`, the captures with their samples and their trigger, the input stages
-//! with their relays, the offsets, the generator with its table and the test signal, and the version.
+//! with their relays, the offsets, the generator with its table and the test signal, the version,
+//! and that it starts with a late LOCK of the PLL, with the SPI off and from any state.
 //!
 //! The ADC is one that gives a new code to both halves right after each rising edge of CLKOS. The simulation
 //! knows no delays: which edge of its clocks is the right one for a scope is not told here.
@@ -8,7 +9,7 @@
 use crate::design::{Design, kind};
 use crate::first::{OFFSETS, SAFE, STAGES, driven, frames, writes};
 use crate::pins::{ADC, DAC};
-use crate::run::start as power_on;
+use crate::run::{READY, start as power_on};
 use crate::second::{RING, differs, pattern, samples};
 use crate::sim::{CLKOS_DIVIDER, STEP_NS, Sig, Sim};
 use crate::trial::{
@@ -1093,6 +1094,7 @@ fn meeting(d: &Design) -> Result<Faults, String> {
     for (register, other) in [(0, 1), (1, 0)] {
         let mut sim = Sim::new(d)?;
         sim.set("PB4C", 1);
+        sim.step_registers(READY);
         sim.write(register, 0x50, 1);
         for n in 0..24 {
             // The frame begins 1024 steps into the period and takes 584; the register is written some 700
@@ -1667,6 +1669,133 @@ fn little(sim: &mut Sim) -> Faults {
     faults
 }
 
+/// Whether the next read gives the version.
+fn answers(faults: &mut Faults, sim: &mut Sim, what: &str) {
+    same(faults, what, &sim.read(5, 8), &VERSION);
+}
+
+/// 6 us, in which the design is to be right again.
+const RIGHT_AGAIN: u64 = 3000;
+/// 0.13 ms and 0.27 ms: no more than the shortest wait after LOCK, and more than the longest.
+const EARLY: u64 = 65_536;
+const LATE: u64 = 135_000;
+
+/// The start: nothing is asked of the EFB until LOCK was high for 0.13 ms, and LOCK does nothing after that.
+fn locks(d: &Design) -> Result<Faults, String> {
+    let mut faults = Faults::new();
+    // LOCK comes at different times of the period that is counted.
+    for late in [8, 30_000, 65_000, 65_600, 100_000] {
+        let mut sim = Sim::new(d)?;
+        sim.set("PB4C", 1);
+        sim.set(FITTED, 0);
+        sim.efb.off();
+        // It goes away once, and comes again.
+        for (lock, steps) in [(false, late), (true, EARLY), (false, 100), (true, EARLY)] {
+            sim.lock(lock);
+            sim.step(steps);
+            if (0..=255).any(|adr| sim.efb.used(adr)) {
+                faults.push(format!(
+                    "{late}: the EFB is used at the step {}",
+                    sim.step_no
+                ));
+                return Ok(faults);
+            }
+        }
+        sim.step(LATE - EARLY);
+        answers(&mut faults, &mut sim, "after the wait");
+        sim.lock(false);
+        sim.step(LATE);
+        answers(&mut faults, &mut sim, "LOCK low again");
+        sim.write(MODE, 0x15, 1);
+        sim.step(100);
+        if sim.pad(JOIN[0]) != 1 {
+            faults.push("LOCK low again: a write was not taken".to_string());
+        }
+        sim.lock(true);
+        sim.step(LATE);
+        answers(&mut faults, &mut sim, "LOCK high again");
+        if sim.efb.turned_on != 1 {
+            faults.push(format!("the SPI was turned on {} times", sim.efb.turned_on));
+        }
+    }
+    Ok(faults)
+}
+
+/// The first writes that turn the SPI on do nothing, or it goes off while the design runs.
+fn turns_on(d: &Design) -> Result<Faults, String> {
+    let mut faults = Faults::new();
+    for lost in 0..4 {
+        let mut sim = Sim::new(d)?;
+        sim.set("PB4C", 1);
+        sim.efb.off();
+        sim.efb.lost = lost;
+        sim.step_registers(READY);
+        sim.step(RIGHT_AGAIN);
+        answers(&mut faults, &mut sim, &format!("{lost} writes lost"));
+        sim.efb.off();
+        sim.step(RIGHT_AGAIN);
+        answers(&mut faults, &mut sim, &format!("off again after {lost}"));
+        if sim.efb.turned_on != lost + 2 {
+            faults.push(format!("{} writes for {lost} lost", sim.efb.turned_on));
+        }
+    }
+    Ok(faults)
+}
+
+/// Cycles of the EFB without an acknowledge, at the start, between frames and at any place of one.
+fn unheard(d: &Design) -> Result<Faults, String> {
+    let mut faults = Faults::new();
+    for mute in 1..4 {
+        let mut sim = Sim::new(d)?;
+        sim.set("PB4C", 1);
+        sim.efb.off();
+        sim.efb.mute = mute;
+        sim.step_registers(READY);
+        sim.step(RIGHT_AGAIN);
+        answers(&mut faults, &mut sim, &format!("{mute} at the start"));
+        for n in 0..24 {
+            sim.step(n);
+            sim.efb.mute = mute;
+            sim.step(RIGHT_AGAIN);
+            answers(
+                &mut faults,
+                &mut sim,
+                &format!("{mute} between frames, {n}"),
+            );
+        }
+        // The frame itself may be lost, the next one not.
+        for length in 0..12 {
+            sim.spi(&[0xa0, 5, 0xa0], length);
+            sim.efb.mute = mute;
+            sim.spi(&[0xa0, 5, 0xa0], length);
+            sim.step(RIGHT_AGAIN);
+            answers(
+                &mut faults,
+                &mut sim,
+                &format!("{mute} in a frame of {length}"),
+            );
+        }
+    }
+    Ok(faults)
+}
+
+/// The flip-flops of the registers at random, with the SPI off and on: a start that went wrong in any way.
+fn scrambled(d: &Design, seed: u64) -> Result<Faults, String> {
+    let mut faults = Faults::new();
+    let mut random = Random(seed);
+    let mut sim = start(d)?;
+    for n in 0..60 {
+        if n % 2 == 0 {
+            sim.efb.off();
+        }
+        sim.scramble(|| random.next(2) as u8);
+        sim.step_registers(READY);
+        sim.step(RIGHT_AGAIN + n % 8);
+        answers(&mut faults, &mut sim, &format!("random state {n}"));
+    }
+    Ok(faults)
+}
+
 /// Runs all parts and prints what is wrong.
 pub fn check(d: &Design) -> Result<(), String> {
     let mut more = vec![SYNC, CLOCK, CLOCK2, DAC_CLOCK, DRIVE, FITTED];
@@ -1730,6 +1859,16 @@ pub fn check(d: &Design) -> Result<(), String> {
         (
             "registers taken whole".to_string(),
             Box::new(|d| Ok(whole(&mut start(d)?))),
+        ),
+        ("start and LOCK of the PLL".to_string(), Box::new(locks)),
+        ("SPI that is not on".to_string(), Box::new(turns_on)),
+        (
+            "cycles without an acknowledge".to_string(),
+            Box::new(unheard),
+        ),
+        (
+            "flip-flops at random, SPI off and on".to_string(),
+            Box::new(|d| scrambled(d, 7)),
         ),
         ("port of the PLL".to_string(), Box::new(pll_port)),
         ("configuration port".to_string(), Box::new(port_stays)),

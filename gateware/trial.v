@@ -15,7 +15,7 @@ module top(input clk25, input cs, input [7:0] adc, output reg [11:0] dac, output
   always @(posedge clk) if (put) regs[at] <= rx;
   reg version = 0;                 // the byte of register 05 that is 01
   always @(posedge clk) version <= register == 5 && n == 2;
-  spi_registers spi(.clk(clk), .cs(cs), .n(n), .rx(rx), .register(register), .known(known), .at(at), .put(put),
+  spi_registers spi(.clk(clk), .cs(cs), .ready(1'b1), .n(n), .rx(rx), .register(register), .known(known), .at(at), .put(put),
     .answer(register == 5 ? {7'd0, version} : register == 8'h10 ? q : known ? regs[at] : 8'h00));
 
   // A capture memory written at 125 MHz and read at 62.5 MHz: register 10 reads the byte at the

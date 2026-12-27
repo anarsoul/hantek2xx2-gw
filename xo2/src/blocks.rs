@@ -20,16 +20,30 @@ pub struct Efb {
     /// The acknowledge and the data of the Wishbone port.
     pub ack: bool,
     pub dat: u8,
+    /// Faults to come: writes to SPICR1 that are acknowledged and change nothing, and cycles that are never
+    /// acknowledged.
+    pub lost: u32,
+    pub mute: u32,
+    /// The cycle on its way is one of the latter.
+    muted: bool,
+    /// The writes to SPICR1 so far, those that were lost too.
+    pub turned_on: u32,
 }
 
+const SPICR1: u8 = 0x55;
+/// Of SPICR1: the SPI is on.
+const SPE: u8 = 0x80;
 const SPITXDR: u8 = 0x59;
 const SPISR: u8 = 0x5a;
 const SPIRXDR: u8 = 0x5b;
 
 impl Default for Efb {
     fn default() -> Self {
+        let mut reg = [0; 256];
+        // As the command 72 of Hantek's stream sets it.
+        reg[usize::from(SPICR1)] = SPE;
         Efb {
-            reg: [0; 256],
+            reg,
             used: [false; 256],
             txdr: 0xff,
             tx_full: false,
@@ -41,19 +55,46 @@ impl Default for Efb {
             selected: false,
             ack: false,
             dat: 0,
+            lost: 0,
+            mute: 0,
+            muted: false,
+            turned_on: 0,
         }
     }
 }
 
 impl Efb {
+    /// Turns the SPI off, as it is after a stream without the command 72: the design has to turn it on.
+    pub fn off(&mut self) {
+        self.reg[usize::from(SPICR1)] = 0;
+    }
+
+    fn on(&self) -> bool {
+        self.reg[usize::from(SPICR1)] & SPE != 0
+    }
+
     /// One rising edge of the Wishbone clock: the acknowledge and data for the next cycle.
     pub fn wishbone(&mut self, cyc: bool, stb: bool, we: bool, adr: u8, dat: u8) {
         if !(cyc && stb) || self.ack {
             self.ack = false;
+            self.muted &= cyc && stb;
+            return;
+        }
+        if self.mute > 0 && !self.muted {
+            (self.mute, self.muted) = (self.mute - 1, true);
+        }
+        if self.muted {
             return;
         }
         self.ack = true;
         self.used[usize::from(adr)] = true;
+        if we && adr == SPICR1 {
+            self.turned_on += 1;
+            if self.lost > 0 {
+                self.lost -= 1;
+                return;
+            }
+        }
         if we {
             self.reg[usize::from(adr)] = dat;
             if adr == SPITXDR {
@@ -85,7 +126,11 @@ impl Efb {
     /// its high bit. So a byte written in the pause between two bytes goes out early, with a wrong
     /// high bit, as a 2C72 did with the first `gateware/first.v`. One written while TRDY is set,
     /// after the start of a byte, goes out with the next.
+    /// Zeros while the SPI is off, as a 2C72 gave when its gateware did not run.
     pub fn start_byte(&mut self) -> u8 {
+        if !self.on() {
+            return 0;
+        }
         let out = if self.tx_full {
             self.high | self.txdr & 0x7f
         } else {
@@ -102,6 +147,9 @@ impl Efb {
 
     /// The byte that the slave got.
     pub fn end_byte(&mut self, value: u8) {
+        if !self.on() {
+            return;
+        }
         self.high = self.txdr & 0x80;
         self.roe = self.rrdy;
         (self.rxdr, self.rrdy) = (value, true);

@@ -33,7 +33,7 @@ the trial into none, and no program in this repository writes the FPGA.
 
 builds the designs and checks them, see "Checking it".
 **The versions of the tools are fixed there**: with yosys 0.72 in place of 0.66 the netlist is another one, and with it what a seed gives.
-With the tools of `tools.sh` the third design with the seed 16 is the bitstream that was loaded into a 2C72, to the byte.
+With the tools of `tools.sh` the third design of the tag `v20261226` with the seed 16 is the bitstream that was loaded into a 2C72, to the byte.
 
 By hand it is yosys, nextpnr-himbaechel with the patches, and `ecppack` of prjtrellis with a database that has the MachXO2 (`--db`):
 
@@ -99,7 +99,7 @@ The bytes before the `|` came back with those that were sent, the ones after it 
 - **The SPI of the EFB has to be turned on by the design.**
   Hantek's stream has a command `72` that prjtrellis does not know, with the start values of the registers `54` to `5d` of the EFB, `80` in `55` among them ("Decoding the configuration" in `docs/fpga.md`).
   `ecppack` does not write it.
-  The trial writes `80` to register `55` over Wishbone after the start instead.
+  The designs here write `80` to register `55` over Wishbone after the start instead, and again while its high bit is not set.
 - **Only the chip select goes through the routing.**
   Hantek's design routes the pad `PB4C` to the pin `SPISCSN` of the EFB and to its logic, and nothing to the clock and the data of the SPI:
   those are the pins of the configuration port, which the EFB has by itself while `SLAVE_SPI_PORT` is `ENABLE`.
@@ -234,9 +234,9 @@ Seen on the same 2C72 (2026-12-24) with the design of the commit `5126341`, load
 It has the clock of the capture, the input stages, the offsets, the capture with its trigger, and the generator with its table.
 It has not the largest and smallest codes, register `0c`, and the amplitude and the offset of the generator, registers `1c` and `1e`, are in the table that the firmware writes (`awg::code_bytes` in hantek2xx2-fw).
 It was loaded into a 2C72, which has no DAC, and into a 2D42, whose generator works with it: "Loading the SRAM" in `docs/fpga.md` has what was seen.
-What is below is from `xo2/`, with seven values of `--seed`, but for "On a scope" at the end of this section.
-The clock of the capture, which has to pass at 125 MHz, reaches 130 to 156 MHz, that of the generator, 125 MHz too, 177 to 192 MHz, that of the offsets, 250 MHz, 273 to 332 MHz, and that of the registers, 62.5 MHz, 88 to 98 MHz.
-It has 870 of the 1280 flip-flops, 1050 of the 1280 LUTs and all 7 block RAMs.
+What is below is from `xo2/`, with six values of `--seed`, but for "On a scope" at the end of this section.
+The clock of the capture, which has to pass at 125 MHz, reaches 138 to 159 MHz, that of the generator, 125 MHz too, 167 to 192 MHz, that of the offsets, 250 MHz, 257 to 341 MHz, and that of the registers, 62.5 MHz, 88 to 95 MHz.
+It has 882 of the 1280 flip-flops, 1076 of the 1280 LUTs and all 7 block RAMs.
 The placer of nextpnr is told to look more at the delays, `--placer-heap-timingweight 25 --placer-heap-critexp 3`:
 before the test signal was added, the slowest of eight seeds had 134 MHz with that and 125 MHz without it.
 
@@ -340,7 +340,15 @@ All of them are nextpnr's estimates.
   The edge is in the middle of what the bits leave then: with 30 seeds they stand still for 1.2 to 3.5 ns before it and 3.0 to 3.9 ns after it.
 - **[G]** Which DAC the 2D models have is not known, so nor is what it needs; those of this speed need 1 to 2 ns before the edge and about as much after it.
 
-**The seed for a scope is 16**: 149 MHz for the capture, 180, 303 and 94 MHz for the others, 0.04 ns between the clocks of the ADC, the bits of its halves 0.74 and 0.80 ns apart, and the codes of the DAC still for 2.9 ns before the edge and 3.9 ns after it.
+**The seed for a scope is 94**: 146 MHz for the capture, 167, 339 and 96 MHz for the others, 0.04 ns between the clocks of the ADC, the bits of its halves 0.58 and 0.77 ns apart, and the codes of the DAC still for 3.3 ns before the edge and 2.9 ns after it.
+Of 100 seeds 97 pass.
+It was loaded into a 2C72 (2026-12-27), see "About one load in a hundred did not start" below:
+of 20000 reads and as many starts none was lost, and the pattern was right in every mode.
+**It was not tried with a signal yet**: what was seen with one, below, is of the seeds 16 and 10.
+It has other ways for the data of the ADC than those, so look for wrong codes at every clock again, with `tools/check-third.py` of hantek2xx2-fw.
+
+It was 16 for the design before it waited for the PLL, up to the release `v20261226`:
+149 MHz for the capture, 180, 303 and 94 MHz for the others, 0.04 ns between the clocks of the ADC, the bits of its halves 0.74 and 0.80 ns apart, and the codes of the DAC still for 2.9 ns before the edge and 3.9 ns after it.
 Of 30 seeds 29 pass.
 It was loaded into a 2C72, see below.
 It was 10 for the design before it had the table of the generator, the commit `d0d460c`:
@@ -368,6 +376,42 @@ The firmware went on with it, and it measured as Hantek's design did just before
   Keep the edges in mind after a change of the seed or of the places of the LUTs of these clocks:
   `tools/check-third.py` of hantek2xx2-fw looks for wrong codes at every clock.
 
+**About one load in a hundred did not start**, seen on a 2C72 (2026-12-26) with the release `v20261226`: 7 of some 690.
+The status of the configuration port was that of a good load, register `05` read eight `00` for as long as 50 ms, and the next load was good.
+The cause is not known.
+What could be behind it, all of it **[G]**:
+
+- `spi.v` turned the SPI slave of the EFB on with one write of `80` to register `55`, in the first clocks after the start, and never again.
+  Any start in another state than that of this write left the SPI off for good.
+- Nothing waited for the PLL: its first clocks may be of any length, and LOCK was not looked at.
+- A cycle of the EFB without an acknowledge was waited for without end.
+- While the configuration port is on, the SPI slave of the user is off, and `26` and `ff` bring it back:
+  Lattice's guide of the EFB, TN1205, says so of the port turned on with `74`, and the firmware turns it on with `c6`.
+  That first write came before the firmware sends `26`.
+- The same guide asks for 1 µs between the end of the reset of the Wishbone port and the first cycle, which the design did not wait.
+
+So the design now starts otherwise:
+
+- The registers wait until LOCK was high for a whole period of 131 µs, 0.13 to 0.26 ms, before they ask anything of the EFB (`settled` in `spi.v`).
+  After that LOCK does nothing: it may go low when `c8 07` changes the PLL.
+- While the chip select is high they read register `55` in turn with the status, and write `80` again if its high bit is not set.
+- After 32 clocks without an acknowledge they give the cycle up and write `80` again.
+
+In `xo2/` it answers after a late LOCK, after lost writes to register `55`, after cycles without an acknowledge, and from random states of all flip-flops of this clock.
+The design of the release `v20261226` fails each of these four checks.
+
+**Seen on a 2C72** (2026-12-27) with the seed 94 and `f48a971` of hantek2xx2-fw: 626 loads in a row, each good at the first try (`TRY` 1 of `DIAG:FPGA:LOAD?`).
+At one fault in a hundred that would be chance in 0.2 % of the cases.
+The UFM was the same before and after 625 of them.
+
+- Register `05` answered at the fourth or fifth read, 1 ms apart, in all but 2 of 625 loads (`WAIT` 3 or 4), so LOCK seems to come some 4 ms after the load **[G]**.
+  The design before ran on the clocks of a PLL that was not locked all that time.
+- **The firmware reads it six times at the most** (`VERSION_POLLS` 5), so a LOCK that comes 1 or 2 ms later would be taken for a load that failed.
+  It should wait longer.
+
+A clock of 25 MHz from the pad for this wait was tried, and was worse:
+it takes one more global net, and then some seeds have no place for all cells or miss the 250 MHz.
+
 **The clocks of the ADC from the registers of their pads**, as in Hantek's design, were tried and are not better than the LUTs.
 It is the branch `oddr`, with the seed 65, on the same 2C72 (2026-12-26).
 Both were tried with slow pads for these clocks, `DRIVE` 8 and `SLOW`, which nextpnr takes by itself, and with fast ones, `DRIVE=24 SLEWRATE=FAST`, as Hantek's design has them.
@@ -385,7 +429,7 @@ How far the halves are off half a period, in ns, on CH1 and CH2, with the edges 
   So the way of the clock out of the FPGA is not most of the 10 ns, and one setting of register `16` is right at every clock with none of them.
 - The seed 65 has other ways for the data than the seed 16, so not all of the difference has to be from the registers.
 - So `third.v` has the LUTs, and since then the fast pads: they are no worse than the slow ones here, and Hantek's design has them.
-  The place of everything is the same as before, and so is the seed, 16.
+  The place of everything was the same as before, and so was the seed, 16.
   The release `v20261225` has the slow pads, and only with those was a 2D42 tried, and all of "With the seed 16" above seen.
 
 **With the seed 16 and the fast pads**, the release `v20261226`, a 2C72 (2026-12-26) went through everything once more, with its test signal at both channels:

@@ -7,7 +7,9 @@ use crate::sim::{STEP_NS, Sim, level};
 
 /// The chip select of the SPI.
 pub(crate) const SELECT: &str = "PB4C";
-/// The steps from the start of the design to the first transfer, 6 us.
+/// The steps of the registers alone before the first transfer, 0.52 ms: `gateware/third.v` waits 0.26 ms after
+/// the PLL locked, by a clock that is 0 again after these. Then those of all clocks, 6 us.
+pub(crate) const READY: u64 = 4 * 8192 * 8;
 const START: u64 = 3000;
 /// The longest wait, half a minute or so of the computer.
 const LONGEST: Duration = Duration::from_millis(10);
@@ -88,6 +90,7 @@ pub(crate) fn start(d: &Design) -> Result<Sim, String> {
         ));
     }
     sim.set(SELECT, 1);
+    sim.step_registers(READY);
     sim.step(START);
     Ok(sim)
 }

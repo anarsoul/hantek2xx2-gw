@@ -28,7 +28,16 @@ endmodule
 // each byte early and with a wrong high bit. RRDY comes first: byte k - 1 is known when byte k + 1 is
 // written, so the register, byte 1, is in time for the first byte of the answer, byte 3.
 // Each step below is a clock, with little logic between two flip-flops: the speed grade is -4.
+//
+// The SPI slave answers only after 80, its bit SPE, was written to register 55, and a design has to survive
+// that its start goes wrong: after about one load in a hundred a 2C72 was silent until the next load.
+//   - Nothing is asked of the EFB while `ready` is low, see `settled`.
+//   - The address and the data stand still for a clock before the cycle begins.
+//   - A cycle without an acknowledge for 32 clocks is given up, and 80 is written again.
+//   - While the chip select is high register 55 is read in turn with the status, and written again only if
+//     SPE is not set. A write to it may reset the SPI [G], so none is made without a need.
 module spi_registers #(parameter DIVIDER = 0) (input clk, input cs,
+  input ready,                     // the clock is good, on `clk`; high for good if nothing tells
   output reg [3:0] n,              // the bytes of the frame so far, 15 for more
   output reg [7:0] rx,             // the last byte
   output reg [7:0] register,
@@ -61,14 +70,19 @@ module spi_registers #(parameter DIVIDER = 0) (input clk, input cs,
   assign idle = css[1];
 
   localparam INIT = 0, POLL = 1, RX = 2, TAKE = 3, ADDRESS = 4, LOOK = 5, TX = 6, DIVIDE = 7;
-  reg [2:0] state = INIT; reg gap = 0;
+  reg [2:0] state = INIT;
+  reg gap = 1;                     // the clock before a cycle, in which its address and data change
+  reg look = 0;                    // the next read in POLL is of register 55 and not of the status
+  reg [4:0] waited = 0; reg over = 0;  // the clocks of this cycle, and that they are too many
   reg writes = 0, reads = 0;       // the command of the frame
   reg clocks = 0, divide = 0;      // the frame is c8, and rx is a divider to write
   reg [7:0] reply = 0;
   assign taken = state == LOOK;
   wire [1:0] place = n[1:0] - 2'd2;
   always @(posedge clk) begin
-    gap <= 0; put <= 0;
+    gap <= 1; put <= 0;
+    waited <= cyc ? waited + 5'd1 : 5'd0;
+    over <= cyc && &waited;
     case (state)
       TAKE: begin                  // n: the number of this byte
         if (n == 0) begin writes <= rx == 8'ha8; reads <= rx == 8'ha0; fetch <= rx == 8'ha4; fills <= rx == 8'h50; clocks <= DIVIDER && rx == 8'hc8; end
@@ -88,26 +102,46 @@ module spi_registers #(parameter DIVIDER = 0) (input clk, input cs,
         state <= divide ? DIVIDE : POLL;
       end
       default: if (!cyc) begin
-        if (!gap) begin
-          cyc <= 1;
+        gap <= 0;
+        if (!gap) cyc <= 1;
+        else begin
           we <= state == INIT || state == TX || state == DIVIDE;
           case (state)
             INIT: begin adr <= 8'h55; dout <= 8'h80; end
-            POLL: adr <= 8'h5a;
+            POLL: adr <= look ? 8'h55 : 8'h5a;
             RX:   adr <= 8'h5b;
             DIVIDE: begin adr <= 8'h07; dout <= rx; end
             default: begin adr <= 8'h59; dout <= (reads || fetch) && n >= 2 ? reply : 8'hff; end
           endcase
         end
       end else if (ack) begin
-        cyc <= 0; gap <= 1;
+        cyc <= 0;
+        look <= state == POLL && !look && idle;
         case (state)
-          POLL: if (din[3]) state <= RX; else if (din[4]) state <= TX;
+          POLL: if (look) begin if (!din[7]) state <= INIT; end
+            else if (din[3]) state <= RX; else if (din[4]) state <= TX;
           RX:   begin rx <= din; state <= TAKE; end
           default: state <= POLL;
         endcase
-      end
+      end else if (over) begin cyc <= 0; state <= INIT; end
     endcase
+    if (!ready) begin cyc <= 0; gap <= 1; state <= INIT; look <= 0; end
     if (begins) begin n <= 0; writes <= 0; reads <= 0; fetch <= 0; fills <= 0; clocks <= 0; end
+  end
+endmodule
+
+// Tells when the clocks of the PLL are good: LOCK was high from one `tick` to the next, on a clock of the PLL
+// itself. That one may be anything until LOCK is high, but until then each of these flip-flops has a 0 at its
+// input that stands still, and takes nothing else at whatever edge. A clock of its own, the 25 MHz of the pad,
+// would need one more global net, and nextpnr then finds worse places for the others.
+// Once high, `ready` stays high: LOCK may go low for a while when `c8 07` changes the PLL [G], and the registers
+// have to go on then.
+module settled(input clk, input lock, input tick, output reg ready);
+  initial ready = 0;
+  reg [1:0] locked = 0; reg whole = 0;
+  always @(posedge clk) begin
+    locked <= {locked[0], lock};
+    whole <= locked[1] && (whole || tick);
+    ready <= ready || (locked[1] && whole && tick);
   end
 endmodule

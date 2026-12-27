@@ -154,7 +154,7 @@ module top(input clk25, input cs, input [7:0] adc,
       {8'h05, 4'd8}: answer <= 8'hf2;
       default: answer <= register != 0 ? 8'h00 : busy[1] ? 8'h0c : 8'h32;
     endcase
-  spi_registers spi(.clk(clk), .cs(cs), .n(n), .rx(rx), .register(register), .at(at), .put(put),
+  spi_registers spi(.clk(clk), .cs(cs), .ready(1'b1), .n(n), .rx(rx), .register(register), .at(at), .put(put),
     .fetch(fetch), .taken(taken), .answer(answer));
 endmodule
 

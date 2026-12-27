@@ -21,9 +21,11 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
   A step is 2 ns, half a period of the fastest clock of the PLL; which output of the PLL a primary clock is, `Design::source` tells.
   `Oddr` is the register of an output pad for both edges of its clock, as the clocks of the ADC and of the DAC have it in Hantek's configuration.
   `Divided` is CLKOS, whose divider the design can change through the EFB, as `c8 07` does, if it has `PLL_USE_WB` `ENABLED`.
+  `Sim::lock` is LOCK of the PLL, and `Sim::scramble` puts the flip-flops of CLKOS2 at any levels.
   `Sim::spi`, `Sim::write` and `Sim::read` are the processor's side, a byte at a time through the EFB; `Sim::frame` writes down chosen pads at every change.
   The top of the file lists what is modelled and from where.
 - `blocks.rs`: the SPI slave of the EFB behind its Wishbone port, and the block RAM with its widths.
+  `Efb::off` turns the SPI off, and `lost` and `mute` give it faults: writes that turn it on and do nothing, and cycles without an acknowledge.
 - `pins.rs`: `trace`, what each pad is routed to, and `run`, the writes of the registers and the captures behind the table of the pins.
 - `cdc.rs`: what crosses between the clocks.
   `Cdc::new` takes the netlist of a `Sim`: everything with a clock is a sink, and each of its inputs is followed back through the cells of logic to its leaves, the outputs of other things with a clock and the pads.
@@ -57,6 +59,7 @@ It is not the model of the FPGA of the virtual device, `src/sim/fpga.rs`, which 
   every sample and the place of the edge in captures of random signals with random settings, against the rules of Hantek's comparator;
   a start from every state, reads while a roll runs, and registers written in part or twice;
   the wait of an auto sweep;
+  the start with a late LOCK, with the SPI off, with cycles that the EFB does not acknowledge, and from random states;
   the frames of the input stages for every byte, the coils of the relays when nobody takes them back, the offsets with values written at any place of a period, the generator at every clock:
   its frequencies and the changes of them, its table with every bit, cut short, too long and written while it is read, the clock of the DAC, and what turns the output on;
   that no other register of the EFB can be written with `c8`, that the PLL has its port on (`PLL_USE_WB`), and that it drives no other pad.

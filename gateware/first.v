@@ -69,5 +69,5 @@ module top(input clk25, input cs,
       8: version <= 8'hf1;
       default: version <= 8'h00;
     endcase
-  spi_registers spi(.clk(clk), .cs(cs), .n(n), .register(register), .answer(version));
+  spi_registers spi(.clk(clk), .cs(cs), .ready(1'b1), .n(n), .register(register), .answer(version));
 endmodule

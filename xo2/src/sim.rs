@@ -37,9 +37,12 @@
 //!   `OUTREG`, is left out: the data are there a clock early.
 //! - The EFB: its Wishbone port and its SPI slave by bytes, nothing else of
 //!   it. The high bit of a byte to send is taken at the end of the byte
-//!   before, the others at its start, as a 2C72 did.
+//!   before, the others at its start, as a 2C72 did. The slave is on from the
+//!   start, by the command 72 of Hantek's stream, which the decoded
+//!   configuration does not have; `Efb::off` turns it off, for a design that
+//!   has to turn it on itself. It gives zeros then.
 //! - The PLL: its outputs as clocks of 250 (CLKOP), 125 (CLKOS) and 62.5 MHz
-//!   (CLKOS2) with edges together, and locked, whatever the configuration
+//!   (CLKOS2) with edges together, and locked, but for `Sim::lock`, whatever the configuration
 //!   sets its dividers to, and CLKOS3 as 500 MHz by its divider. Which primary clock is which output is followed back from
 //!   the centre mux. Of its registers in the EFB only 07 does something, the
 //!   divider of CLKOS less one, which the command `c8 07` writes, and only
@@ -417,6 +420,8 @@ pub struct Sim {
     /// The signals whose changes are counted: the signal, its level at the last step and the count.
     counted: Vec<(Sig, u8, u32)>,
     clkos: Divided,
+    /// LOCK of the PLL.
+    locked: Sig,
     /// The PLL takes what is written to its registers in the EFB, `PLL_USE_WB`.
     pll_port: bool,
     /// The steps for half a period of CLKOS3.
@@ -458,6 +463,7 @@ impl Sim {
             watch: None,
             counted: Vec::new(),
             clkos: Divided::new(2 * PLL[CLKOS].half),
+            locked: ONE,
             pll_port: false,
             half3: 1,
             feed: None,
@@ -564,9 +570,16 @@ impl Sim {
                 for (out, clock) in self.clock_of.into_iter().zip(self.primary) {
                     self.sig.insert(Wire::at(at, out.wire), clock);
                 }
-                // Locked: signal 0 is the constant 1.
+                // Locked: signal 0 is the constant 1. A design that looks at LOCK gets a signal for it.
+                let used = |name| {
+                    let lock = Wire::at(at, name);
+                    d.ends(&lock).into_iter().any(|end| d.routed(end))
+                };
+                if ["JLOCK_PLL", "JINTLOCK_PLL"].into_iter().any(used) {
+                    self.locked = self.create(Wire::Global("LOCK".to_string()), 1);
+                }
                 for name in ["JLOCK_PLL", "JINTLOCK_PLL"] {
-                    self.sig.insert(Wire::at(at, name), ONE);
+                    self.sig.insert(Wire::at(at, name), self.locked);
                 }
             }
         }
@@ -1437,6 +1450,28 @@ impl Sim {
     }
 
     // The processor's side
+
+    /// LOCK of the PLL. Its clocks run on.
+    pub(crate) fn lock(&mut self, on: bool) {
+        if self.locked != ONE {
+            self.net.set(self.locked, u8::from(on));
+        }
+    }
+
+    /// Puts the levels that `next` gives on the outputs of the flip-flops of CLKOS2, as a bad start may.
+    pub(crate) fn scramble(&mut self, mut next: impl FnMut() -> u8) {
+        let registers = (0..4)
+            .find(|&n| self.clock_of[n].wire == PLL[CLKOS2].wire)
+            .map(|n| self.primary[n]);
+        for ((clock, _), actions) in &self.edges {
+            for action in actions.iter().filter(|_| Some(*clock) == registers) {
+                if let Action::Ff { q, .. } = action {
+                    self.net.set(*q, next());
+                }
+            }
+        }
+        self.propagate();
+    }
 
     /// The rising edges of CLKOS so far.
     pub(crate) fn clkos(&self) -> u64 {
