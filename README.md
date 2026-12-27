@@ -16,8 +16,7 @@ It has the captures, the trigger and the generator that the firmware needs, and 
 | 2C42, 2D72 | Not tried. |
 
 With the release `v20261226` about one load in a hundred did not start on the 2C72, and the next one did.
-The design here waits for its PLL and turns its SPI on again since then: 626 loads in a row were good on the same scope.
-It was not tried with a signal yet.
+The design here waits for its PLL and turns its SPI on again since then: 626 loads in a row were good on the same scope, and it measures as before.
 
 What differs from Hantek's design is under "The third design" in [gateware/README.md](gateware/README.md).
 

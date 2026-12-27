@@ -344,8 +344,11 @@ All of them are nextpnr's estimates.
 Of 100 seeds 97 pass.
 It was loaded into a 2C72 (2026-12-27), see "About one load in a hundred did not start" below:
 of 20000 reads and as many starts none was lost, and the pattern was right in every mode.
-**It was not tried with a signal yet**: what was seen with one, below, is of the seeds 16 and 10.
-It has other ways for the data of the ADC than those, so look for wrong codes at every clock again, with `tools/check-third.py` of hantek2xx2-fw.
+With its test signal at CH1 and then at CH2 (`tools/check-third.py` of hantek2xx2-fw) it measured as with Hantek's design.
+There was no wrong code at any clock with the edges that the firmware takes.
+With the other edge there were some at 100 MHz only, 1725 on CH1 and 2800 on CH2, as with the seed 16 and the fast pads.
+The halves were off half a period by 0.38 ns at the most on CH1 and 0.27 ns on CH2.
+An hour of settings in a random order was not done with it: what is below is of the seeds 16 and 10.
 
 It was 16 for the design before it waited for the PLL, up to the release `v20261226`:
 149 MHz for the capture, 180, 303 and 94 MHz for the others, 0.04 ns between the clocks of the ADC, the bits of its halves 0.74 and 0.80 ns apart, and the codes of the DAC still for 2.9 ns before the edge and 3.9 ns after it.
@@ -406,8 +409,9 @@ The UFM was the same before and after 625 of them.
 
 - Register `05` answered at the fourth or fifth read, 1 ms apart, in all but 2 of 625 loads (`WAIT` 3 or 4), so LOCK seems to come some 4 ms after the load **[G]**.
   The design before ran on the clocks of a PLL that was not locked all that time.
-- **The firmware reads it six times at the most** (`VERSION_POLLS` 5), so a LOCK that comes 1 or 2 ms later would be taken for a load that failed.
-  It should wait longer.
+- **The firmware has to wait long enough for this.**
+  Up to `f48a971` it read the register six times at the most, so a LOCK 1 or 2 ms later would have been taken for a load that failed;
+  it waits 20 ms since then (`VERSION_POLLS`).
 
 A clock of 25 MHz from the pad for this wait was tried, and was worse:
 it takes one more global net, and then some seeds have no place for all cells or miss the 250 MHz.
